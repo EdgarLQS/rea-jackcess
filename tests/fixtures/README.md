@@ -224,7 +224,7 @@ The tests check public format/schema enumeration,
 the flat-table AutoNumber primary keys and flagged foreign-key columns, ordinary row traversal and explicit rejection of ACE read-write
 opens. `ace2007_unsupported_complex` also checks that the upstream `UnknownComplex` column is classified as unsupported
 while its three ordinary table rows remain readable. The tests compare multi-value and version-history text/order, attachment metadata and decoded file data, unsupported-value counts and encoded unknown-field bytes, and ACE write rejection. A separate wrapper test covers raw payload decoding and malformed headers. The upstream source and broader complex-value expectations are recorded in the
-[`baseline record`](../../plan/Jackcess-C++重写/04-P0基线核验记录.md#2026-11-20-ace-复杂列样本与键关系).
+[`baseline record`](../../plan/Jackcess-C++重写/04-P0基线核验记录.md#2026-11-20ace-复杂列样本与键关系).
 
 ### NULL complex foreign key fixture
 
@@ -250,7 +250,7 @@ so this derived fixture is documented as a legal NULL encoding rather than an Ac
 
 ## ACE V2010 calculated-field read fixture
 
-`calc-fields-v2010.accdb` is the unchanged Jackcess 5.2.0 test resource `V2010/calcFieldV2010.accdb` (Apache License 2.0, 712,704 bytes, SHA-256 `bf95642c1e661b7fb7f615124bbb8dcc614c539fff080947ae24a1e3d6ea07dd`). The `ace2010_calculated_fields` test checks `ResultType` logical typing and the four stored rows for Boolean, TEXT, MEMO, LONG, MONEY, FLOAT, and NUMERIC results. Both C++ and the fixed-JAR checker read stored results only; neither evaluates calculated expressions. See [`JackcessCalculatedFieldCheck.java`](../../tools/validation/JackcessCalculatedFieldCheck.java) and the upstream [`CalcFieldTest.readCalcFields`](../../../jackcess/src/test/java/io/github/spannm/jackcess/impl/CalcFieldTest.java).
+`calc-fields-v2010.accdb` is the unchanged Jackcess 5.2.0 test resource `V2010/calcFieldV2010.accdb` (Apache License 2.0, 712,704 bytes, SHA-256 `bf95642c1e661b7fb7f615124bbb8dcc614c539fff080947ae24a1e3d6ea07dd`). The `ace2010_calculated_fields` test checks `ResultType` logical typing and the four stored rows for Boolean, TEXT, MEMO, LONG, MONEY, FLOAT, and NUMERIC results. Both C++ and the fixed-JAR checker read stored results only; neither evaluates calculated expressions. See [`JackcessCalculatedFieldCheck.java`](../../tools/validation/JackcessCalculatedFieldCheck.java) and the upstream [`CalcFieldTest.readCalcFields`](https://github.com/spannm/jackcess/blob/6159c680933625ffa952334b5e0e6b24f37bfdfe/src/test/java/io/github/spannm/jackcess/impl/CalcFieldTest.java).
 
 ## Saved query fixtures
 

@@ -25,8 +25,8 @@ cmake --build build
 (cd build && ctest --output-on-failure)
 ```
 
-Windows development builds are documented in `README.md`; they are development evidence, not a
-replacement for the Linux release CI.
+MSYS2 UCRT64 notes for local Windows development are in `README.md`; they are development evidence,
+not a replacement for the Linux release CI.
 
 Some tests need generated fixtures or locally held samples. When a sample is absent, the test is
 registered only when the corresponding CMake cache path exists, or exits with code 77 so CTest
