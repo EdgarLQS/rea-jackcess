@@ -967,7 +967,8 @@ NamedIndex find_named_index(const std::filesystem::path& path,
 
 void create_jet4_table(const std::filesystem::path& path,
                        DatabaseFormat format,
-                       const TableBuilder& table) {
+                       const TableBuilder& table,
+                       PageWriteUndo* undo) {
     validate_table_builder(path, table);
     if (format != DatabaseFormat::v2000 && format != DatabaseFormat::v2003) {
         unsupported_operation(path, "Initial table schema creation currently supports Jet4 V2000 and V2003 files only");
@@ -1100,7 +1101,7 @@ void create_jet4_table(const std::filesystem::path& path,
         global_bitmap_pages = mark_global_pages_allocated(file, global_updates, allocated_pages);
     }
 
-    PageFileWriter writer = PageFileWriter::open(path);
+    PageFileWriter writer = PageFileWriter::open(path, undo);
     if (writer.page_count() != expected_page_count) {
         throw DatabaseError(DatabaseErrorCode::io_error,
                             "Database page count changed while creating a table",

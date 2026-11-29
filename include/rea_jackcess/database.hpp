@@ -221,6 +221,17 @@ public:
                            DatabaseFormat format,
                            const std::vector<TableBuilder>& tables);
 
+    // Creates a new empty local table inside an existing Jet4 V2000/V2003 database opened read-write.
+    // The same column, index, and naming rules as the `create(path, format, tables)` overload apply.
+    // The write is journaled: a failure before the batch flush leaves the file unchanged.
+    // The returned Table refers to the new empty table; the schema catalogs of this handle are updated.
+    // @param builder the table to create (columns and initial indexes).
+    // @return a handle to the newly created table.
+    // @throws DatabaseError with unsupported_operation when the handle is read-only, the database is not
+    //   a writable Jet4 V2000/V2003 file, a table or system object with the same name exists, or the
+    //   builder requests an unsupported table shape; with io_error when the batch cannot be journaled.
+    Table create_table(const TableBuilder& builder);
+
     // Database file path ("<memory>" for an in-memory open).
     const std::filesystem::path& path() const;
     // Format metadata (engine version, page size, read-only).

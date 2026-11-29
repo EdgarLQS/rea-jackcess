@@ -145,6 +145,16 @@ foreach(multipage_format v2000 v2003)
         COMMAND rea_jackcess_multipage_tests ${multipage_format})
 endforeach()
 
+# Database::create_table adds a table to an existing database; rejected builders must not
+# leave a half-written table behind.
+add_executable(rea_jackcess_create_table_tests create_table_test.cpp)
+target_link_libraries(rea_jackcess_create_table_tests PRIVATE rea_jackcess::core)
+target_include_directories(rea_jackcess_create_table_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+foreach(create_table_format v2000 v2003)
+    add_test(NAME create_table_${create_table_format}
+        COMMAND rea_jackcess_create_table_tests ${create_table_format})
+endforeach()
+
 # Cursor navigation, projection and filtering.
 add_executable(rea_jackcess_cursor_tests cursor_test.cpp)
 target_link_libraries(rea_jackcess_cursor_tests PRIVATE rea_jackcess::core)

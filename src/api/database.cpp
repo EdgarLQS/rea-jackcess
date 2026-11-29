@@ -2092,6 +2092,71 @@ Database Database::create(const std::filesystem::path& path,
     return Database::open(path);
 }
 
+Table Database::create_table(const TableBuilder& builder) {
+    if (!state_) {
+        throw std::logic_error("Database has no state; it may have been moved from");
+    }
+    const auto& file = state_->file;
+    const auto reject = [&](const char* message) {
+        return DatabaseError(DatabaseErrorCode::unsupported_operation, message, file.path());
+    };
+    if (!state_->writable) {
+        throw reject("Creating a table requires a read-write database handle");
+    }
+    if (file.format().version != EngineVersion::jet4 || file.format().page_size != 4096) {
+        throw reject("Creating a table in an existing database currently requires a Jet4 V2000/V2003 4 KB page database");
+    }
+    if (!state_->write_state_valid) {
+        throw DatabaseError(DatabaseErrorCode::io_error,
+                            "A previous write left the database in an unknown state; reopen it before creating a table",
+                            file.path());
+    }
+
+    detail::Jet4WriteContext context{state_->file, state_->schema, state_->writable,
+                                     state_->write_state_valid, state_->write_mutex};
+    std::size_t new_schema_index = 0;
+    detail::run_jet4_write_operation(context, [&] {
+        const std::uint64_t definition_page = state_->file.page_count();
+        detail::create_jet4_table(state_->file.path(), DatabaseFormat::v2003, builder, context.undo);
+        // Reopen the file so the in-memory page accessor sees the pages the writer appended.
+        state_->file = detail::PageFile::open(state_->file.path());
+        auto definition = detail::read_table_definition(state_->file, definition_page);
+        detail::ReadableTableSchema schema;
+        schema.name = builder.name();
+        schema.definition_page_number = definition_page;
+        schema.object_type = "Table";
+        schema.is_user_table = true;
+        schema.is_linked = false;
+        schema.is_hidden = false;
+        schema.definition = std::move(definition);
+        std::vector<ColumnInfo> table_columns;
+        table_columns.reserve(schema.definition.columns.size());
+        for (const auto& column : schema.definition.columns) {
+            table_columns.push_back({column.name,
+                                     public_data_type(column.calculated_result_type.value_or(column.type)),
+                                     column.type,
+                                     column.length,
+                                     column.precision,
+                                     column.scale,
+                                     (column.flags & 0x01) != 0,
+                                     column.calculated,
+                                     column.nullable,
+                                     column.complex_type_id,
+                                     column.complex_value_foreign_key});
+        }
+        new_schema_index = state_->schema.tables.size();
+        state_->schema.tables.push_back(std::move(schema));
+        state_->columns.push_back(std::move(table_columns));
+        state_->column_validators.emplace_back(state_->schema.tables.back().definition.columns.size());
+        state_->indexes.push_back(public_indexes(state_->schema.tables.back().definition));
+    });
+
+    auto table_state = std::make_shared<detail::TableState>();
+    table_state->database = state_;
+    table_state->schema_index = new_schema_index;
+    return Table(std::move(table_state));
+}
+
 const std::filesystem::path& Database::path() const {
     return checked_state(state_).file.path();
 }
