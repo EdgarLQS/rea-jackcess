@@ -163,7 +163,7 @@ foreach(cursor_format v2000 v2003)
     add_test(NAME cursor_${cursor_format} COMMAND rea_jackcess_cursor_tests ${cursor_format})
 endforeach()
 
-# ACE table/catalog parsing is read-only until the format-specific writer is complete.
+# ACE fixtures cover read-only parsing plus the table-wide write rejection for special columns.
 add_executable(rea_jackcess_ace_read_tests ace_read_test.cpp)
 target_link_libraries(rea_jackcess_ace_read_tests PRIVATE rea_jackcess::core)
 foreach(ace_format IN ITEMS ace2007 ace2010 ace2019)
@@ -183,6 +183,62 @@ add_test(NAME ace2007_unsupported_complex
 add_test(NAME ace2010_calculated_fields
     COMMAND rea_jackcess_ace_read_tests
             "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/calc-fields-v2010.accdb" ace2010_calc)
+
+# ACE ordinary-table editing uses generated and existing upstream ACE samples; each test is skipped
+# (return code 77) when its sample is absent.
+add_executable(rea_jackcess_ace_write_tests ace_write_test.cpp)
+target_link_libraries(rea_jackcess_ace_write_tests PRIVATE rea_jackcess::core)
+foreach(ace_write_case IN ITEMS v2007 v2010 v2016 int64 v2019)
+    if(ace_write_case STREQUAL "v2016")
+        set(ace_write_fixture "${REA_JACKCESS_FIXTURE_DIR}/ace-v2016.accdb")
+    elseif(ace_write_case STREQUAL "v2019")
+        set(ace_write_fixture "${REA_JACKCESS_FIXTURE_DIR}/ace-v2019-plain.accdb")
+    elseif(ace_write_case STREQUAL "v2010")
+        set(ace_write_fixture
+            "${CMAKE_CURRENT_SOURCE_DIR}/../test_data_only_read/upstream-jetdb/formPropTest.accdb")
+    elseif(ace_write_case STREQUAL "v2007")
+        set(ace_write_fixture
+            "${CMAKE_CURRENT_SOURCE_DIR}/../test_data_only_read/upstream-jackcess-dotnet/dao-odd-names.accdb")
+    else()
+        set(ace_write_fixture
+            "${CMAKE_CURRENT_SOURCE_DIR}/../test_data_only_read/upstream-jetdb/bigIntTestV2016.accdb")
+    endif()
+    add_test(NAME ace_write_${ace_write_case}
+        COMMAND rea_jackcess_ace_write_tests "${ace_write_fixture}" ${ace_write_case})
+    set_tests_properties(ace_write_${ace_write_case} PROPERTIES SKIP_RETURN_CODE 77)
+endforeach()
+foreach(ace_create_case IN ITEMS v2016 v2019)
+    if(ace_create_case STREQUAL "v2016")
+        set(ace_create_fixture "${REA_JACKCESS_FIXTURE_DIR}/ace-v2016.accdb")
+    else()
+        # An empty V2019 database; the generated fixtures have a full MSysObjects page, which the
+        # system-table page allocator does not yet extend.
+        set(ace_create_fixture
+            "${CMAKE_CURRENT_SOURCE_DIR}/../test_data_only_read/upstream-jackcess-v2/empty2019.accdb")
+    endif()
+    add_test(NAME ace_create_${ace_create_case}
+        COMMAND rea_jackcess_ace_write_tests "${ace_create_fixture}" create)
+    set_tests_properties(ace_create_${ace_create_case} PROPERTIES SKIP_RETURN_CODE 77)
+endforeach()
+add_test(NAME ace_extras_v2016
+    COMMAND rea_jackcess_ace_write_tests "${REA_JACKCESS_FIXTURE_DIR}/ace-v2016.accdb" extras)
+add_test(NAME ace_extras_v2019
+    COMMAND rea_jackcess_ace_write_tests
+        "${CMAKE_CURRENT_SOURCE_DIR}/../test_data_only_read/upstream-jackcess-v2/empty2019.accdb" extras)
+add_test(NAME ace_props_v2019
+    COMMAND rea_jackcess_ace_write_tests
+        "${CMAKE_CURRENT_SOURCE_DIR}/../test_data_only_read/upstream-jetdb/extDateTestV2019.accdb" props)
+# The V2010 sample uses a Japanese system collation whose index key bytes are not reproducible;
+# saving its properties must be rejected without touching the file.
+add_test(NAME ace_props_reject_v2010
+    COMMAND rea_jackcess_ace_write_tests
+        "${CMAKE_CURRENT_SOURCE_DIR}/../test_data_only_read/upstream-jetdb/formPropTest.accdb"
+        props_reject)
+add_test(NAME ace_reject_v2007
+    COMMAND rea_jackcess_ace_write_tests
+        "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/complex-data-v2007.accdb" reject)
+set_tests_properties(ace_extras_v2016 ace_extras_v2019 ace_props_v2019 ace_props_reject_v2010
+    ace_reject_v2007 PROPERTIES SKIP_RETURN_CODE 77)
 
 add_executable(rea_jackcess_attachment_value_tests attachment_value_test.cpp)
 target_link_libraries(rea_jackcess_attachment_value_tests PRIVATE rea_jackcess::core)

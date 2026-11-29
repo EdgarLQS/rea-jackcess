@@ -15,7 +15,7 @@ constexpr std::uint64_t header_size = database_header_size;
 
 [[noreturn]] void throw_unsupported_write_format(const std::filesystem::path& path) {
     throw DatabaseError(DatabaseErrorCode::unsupported_operation,
-                        "Page writing is currently supported only for Jet4 databases",
+                        "Page writing is currently supported only for Jet4 and ACE databases",
                         path);
 }
 
@@ -103,7 +103,7 @@ PageFileWriter PageFileWriter::open(const std::filesystem::path& path, PageWrite
     }
 
     const FormatInfo format = detect_format(header, path);
-    if (format.version != EngineVersion::jet4) {
+    if (!has_jet4_page_layout(format.version)) {
         throw_unsupported_write_format(path);
     }
     if (file_size < format.page_size || file_size % format.page_size != 0) {

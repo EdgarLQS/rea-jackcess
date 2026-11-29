@@ -276,15 +276,24 @@ void check_read_only_ace(const std::filesystem::path& path, EngineVersion expect
           "ACE raw complex-value counts did not match the fixed Jackcess fixture results");
 }
 
+// ACE read-write opens now work, but these fixtures hold complex, calculated, unsupported, or
+// extended-date columns, so a row write must be rejected table-wide.
 void check_ace_write_rejected(const std::filesystem::path& path) {
-    try {
-        (void)Database::open(path, DatabaseOpenMode::read_write);
-    } catch (const DatabaseError& error) {
-        check(error.code() == DatabaseErrorCode::unsupported_operation,
-              "ACE read-write rejection used the wrong error code");
-        return;
+    auto database = Database::open(path, DatabaseOpenMode::read_write);
+    for (auto table : database.tables()) {
+        if (!table.is_user_table() || table.is_linked()) {
+            continue;
+        }
+        std::vector<Value> row(table.columns().size(), std::monostate{});
+        try {
+            (void)table.add_row(row);
+        } catch (const DatabaseError& error) {
+            check(error.code() == DatabaseErrorCode::unsupported_operation,
+                  "ACE row-write rejection used the wrong error code");
+            return;
+        }
     }
-    throw std::runtime_error("ACE read-write open unexpectedly succeeded");
+    throw std::runtime_error("an ACE row write into a non-editable table unexpectedly succeeded");
 }
 
 void check_unsupported_complex_type(const std::filesystem::path& path) {

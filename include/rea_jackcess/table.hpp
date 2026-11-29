@@ -287,9 +287,11 @@ public:
     // Overrides the database read error handler for cursors created from this Table.
     // Passing an empty handler restores the database handler.
     void set_error_handler(ErrorHandler handler);
-    // Returns the stored Jet4 property blocks, including named column and index blocks.
+    // Returns the stored Jet4 or ACE property blocks, including named column and index blocks.
     std::vector<PropertyMapInfo> property_maps() const;
-    // Writes the raw property records for a local user table.
+    // Writes the raw property records for a local user table. Saving requires a system-catalog
+    // Name index key that this library can reproduce; a collation it cannot encode raises
+    // unsupported_operation and leaves the file unchanged.
     void save_property_maps(const std::vector<PropertyMapInfo>& maps);
     // Creates a cursor that decodes one row at a time and can move forwards or backwards.
     RowCursor rows() const;

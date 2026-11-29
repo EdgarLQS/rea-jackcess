@@ -59,6 +59,7 @@ Both generators need the fixed Jackcess 5.2.0 JAR (`$JACKCESS_JAR`) and a JDK:
 javac -cp "$JACKCESS_JAR" -d "${TMPDIR:-/tmp}/rj-fixtures" tools/validation/JackcessJet4DataFixture.java
 javac -cp "$JACKCESS_JAR" -d "${TMPDIR:-/tmp}/rj-fixtures" tools/validation/JackcessJet4IndexFixture.java
 javac -cp "$JACKCESS_JAR" -d "${TMPDIR:-/tmp}/rj-fixtures" tools/validation/JackcessAceFixture.java
+javac -cp "$JACKCESS_JAR" -d "${TMPDIR:-/tmp}/rj-fixtures" tools/validation/JackcessAcePlain2019Fixture.java
 mkdir -p build/fixtures
 java -cp "${TMPDIR:-/tmp}/rj-fixtures:$JACKCESS_JAR" JackcessJet4DataFixture build/fixtures/jet4-data-v2000.mdb V2000
 java -cp "${TMPDIR:-/tmp}/rj-fixtures:$JACKCESS_JAR" JackcessJet4DataFixture build/fixtures/jet4-data-v2003.mdb V2003
@@ -66,6 +67,7 @@ java -cp "${TMPDIR:-/tmp}/rj-fixtures:$JACKCESS_JAR" JackcessJet4IndexFixture bu
 java -cp "${TMPDIR:-/tmp}/rj-fixtures:$JACKCESS_JAR" JackcessJet4IndexFixture build/fixtures/jet4-index-v2003.mdb V2003
 java -cp "${TMPDIR:-/tmp}/rj-fixtures:$JACKCESS_JAR" JackcessAceFixture build/fixtures/ace-v2016.accdb V2016
 java -cp "${TMPDIR:-/tmp}/rj-fixtures:$JACKCESS_JAR" JackcessAceFixture build/fixtures/ace-v2019.accdb V2019
+java -cp "${TMPDIR:-/tmp}/rj-fixtures:$JACKCESS_JAR" JackcessAcePlain2019Fixture build/fixtures/ace-v2019-plain.accdb
 ```
 
 Each generator prints the fixed-JAR reading of the file it just wrote, so the values can be
@@ -172,7 +174,11 @@ single-table V2019 extended-date resource, so V2016 had no sample at all.
 `V2016Data` holds `Id`, `Flag`, `Name` (TEXT 30 units), `Amount` (MONEY), `Created`
 (SHORT_DATE_TIME), `Ref` (GUID), `Memo`, and `Payload` (OLE) with three rows: a fully populated row
 whose MEMO passes 5000 characters, an all-NULL row, and a row with empty TEXT, MEMO, and OLE
-payloads. `V2019Data` holds `Id`, `Stamp` (EXT_DATE_TIME), and `Note` with six rows: NULL,
+payloads. `ace-v2019-plain.accdb` (also from `JackcessAcePlain2019Fixture.java`) holds one ordinary table
+`Plain` with `Id`, `Note`, `Amount` (MONEY), and `Big` (LONG LONG) for the ACE row-editing tests;
+`ace_write_v2019` is skipped when the file is absent.
+
+`V2019Data` holds `Id`, `Stamp` (EXT_DATE_TIME), and `Note` with six rows: NULL,
 `2020-01-02 03:04:05.123456789` (stored as 100 ns ticks, so it reads back as `123456700`), the years
 100, 1265, and 1765, and the pre-epoch `1899-12-29 18:30`.
 

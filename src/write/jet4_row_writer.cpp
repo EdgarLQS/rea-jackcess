@@ -6,6 +6,7 @@
 #include "jet4_relationship_creator.hpp"
 #include "jet4_variable_type.hpp"
 
+#include "../format/jet_format.hpp"
 #include "../util/little_endian.hpp"
 #include "../catalog/property_map.hpp"
 #include "../catalog/system_catalog.hpp"
@@ -384,48 +385,60 @@ void validate_local_table(const PageFile& file,
                           const ReadableTableSchema& table,
                           const TableDefinition& definition,
                           bool allow_catalog_table = false) {
-    if (file.format().version != EngineVersion::jet4 || file.format().page_size != 4096) {
-        unsupported_table_write(file, table.name, "Row modification requires a Jet4 4 KB page database");
+    if (!has_jet4_page_layout(file.format().version) || file.format().page_size != 4096) {
+        unsupported_table_write(file, table.name, "Row modification requires a Jet4/ACE 4 KB page database");
     }
     if (table.is_linked || (!table.is_user_table && !allow_catalog_table)) {
         unsupported_table_write(file, table.name, "Rows can only be modified in local user tables");
     }
-    const TableDefinition system_definition = read_table_definition(file, 2);
-    const auto objects = read_system_catalog_objects(file, system_definition, std::string_view{"MSysDb"});
-    const auto database_properties = std::find_if(objects.begin(), objects.end(), [](const auto& object) {
-        return object.type && *object.type == 2 && object.name && *object.name == "MSysDb";
-    });
-    if (database_properties == objects.end()) {
-        unsupported_table_write(file,
-                                table.name,
-                                "Row modification requires a database identified as Jet4 V2000");
+    // A table containing any complex or calculated column is rejected as a whole: partially
+    // updating the ordinary columns would leave the hidden flat tables and stored results stale.
+    for (const auto& column : definition.columns) {
+        if (column.calculated || column.complex_type_id || column.type == 0x11 ||
+            column.type == 0x12 || column.type == 0x14) {
+            unsupported_table_write(file,
+                                    table.name,
+                                    "Tables with calculated, complex, extended-date, or big-binary columns are not writable");
+        }
     }
-    if (database_properties->property_error) {
-        DatabaseErrorContext context;
-        context.table_name = table.name;
-        context.row_number = database_properties->row_number;
-        throw DatabaseError(DatabaseErrorCode::corrupted_file,
-                            *database_properties->property_error,
-                            file.path(),
-                            database_properties->property_error_page,
-                            std::move(context));
-    }
-    const auto access_version = database_properties->property_bytes
-                                    ? read_text_property(file,
-                                                         "MSysDb",
-                                                         database_properties->page_number,
-                                                         database_properties->row_number,
-                                                         *database_properties->property_bytes,
-                                                         "AccessVersion")
-                                    : std::nullopt;
-    // V2000 templates carry AccessVersion 08.50 and V2003 templates 09.50. Files written by
-    // third-party Jet4 drivers (ArcGIS, for example) may carry no AccessVersion property at all;
-    // they still use the Jet4 layout already validated above, so only a known-but-foreign marker
-    // is rejected.
-    if (access_version && *access_version != "08.50" && *access_version != "09.50") {
-        unsupported_table_write(file,
-                                table.name,
-                                "Row modification currently supports Jet4 V2000/V2003 markers and Jet4 files without an AccessVersion property");
+    if (file.format().version == EngineVersion::jet4) {
+        const TableDefinition system_definition = read_table_definition(file, 2);
+        const auto objects = read_system_catalog_objects(file, system_definition, std::string_view{"MSysDb"});
+        const auto database_properties = std::find_if(objects.begin(), objects.end(), [](const auto& object) {
+            return object.type && *object.type == 2 && object.name && *object.name == "MSysDb";
+        });
+        if (database_properties == objects.end()) {
+            unsupported_table_write(file,
+                                    table.name,
+                                    "Row modification requires a database identified as Jet4 V2000");
+        }
+        if (database_properties->property_error) {
+            DatabaseErrorContext context;
+            context.table_name = table.name;
+            context.row_number = database_properties->row_number;
+            throw DatabaseError(DatabaseErrorCode::corrupted_file,
+                                *database_properties->property_error,
+                                file.path(),
+                                database_properties->property_error_page,
+                                std::move(context));
+        }
+        const auto access_version = database_properties->property_bytes
+                                        ? read_text_property(file,
+                                                             "MSysDb",
+                                                             database_properties->page_number,
+                                                             database_properties->row_number,
+                                                             *database_properties->property_bytes,
+                                                             "AccessVersion")
+                                        : std::nullopt;
+        // V2000 templates carry AccessVersion 08.50 and V2003 templates 09.50. Files written by
+        // third-party Jet4 drivers (ArcGIS, for example) may carry no AccessVersion property at
+        // all; they still use the Jet4 layout already validated above, so only a known-but-foreign
+        // marker is rejected.
+        if (access_version && *access_version != "08.50" && *access_version != "09.50") {
+            unsupported_table_write(file,
+                                    table.name,
+                                    "Row modification currently supports Jet4 V2000/V2003 markers and Jet4 files without an AccessVersion property");
+        }
     }
     for (const auto& physical : definition.physical_indexes) {
         if (physical.columns.empty() || physical.root_page_number == 0) {
@@ -588,6 +601,12 @@ EncodedRow encode_row(const PageFile& file,
                 case jet4_long_type_code:
                     if (const auto* long_value = std::get_if<std::int32_t>(&value)) {
                         write_u32(row, value_offset, static_cast<std::uint32_t>(*long_value));
+                        value_encoded = true;
+                    }
+                    break;
+                case jet4_big_int_type_code:
+                    if (const auto* big_value = std::get_if<std::int64_t>(&value)) {
+                        write_u64(row, value_offset, static_cast<std::uint64_t>(*big_value));
                         value_encoded = true;
                     }
                     break;

@@ -144,10 +144,12 @@ void test_unsupported_formats(const TemporaryDirectory& directory) {
 
     const auto ace_path = directory.file("ace2007.accdb");
     write_database_header(ace_path, 2, 4096);
-    expect_error(DatabaseErrorCode::unsupported_operation, [&] {
+    {
         auto writer = PageFileWriter::open(ace_path);
-        (void)writer;
-    });
+        check(writer.format().version == rea_jackcess::EngineVersion::ace2007,
+              "the page writer did not accept an ACE 4 KB header");
+        check(writer.page_count() == 2, "the ACE page writer did not see both pages");
+    }
 
     const auto unaligned_path = directory.file("unaligned.mdb");
     write_database_header(unaligned_path, 1, 4096);

@@ -4,6 +4,7 @@
 #include "jet4_index_entry.hpp"
 #include "jet4_variable_type.hpp"
 
+#include "../format/jet_format.hpp"
 #include "../util/little_endian.hpp"
 #include "../catalog/row_reader.hpp"
 #include "../catalog/system_catalog.hpp"
@@ -128,7 +129,9 @@ void validate_name(const std::filesystem::path& path,
     }
 }
 
-void validate_table_builder(const std::filesystem::path& path, const TableBuilder& table) {
+void validate_table_builder(const std::filesystem::path& path,
+                            const TableBuilder& table,
+                            EngineVersion engine) {
     validate_name(path,
                   table.name(),
                   "Table names currently support 1-64 ASCII letters, digits, spaces, and underscores");
@@ -166,6 +169,9 @@ void validate_table_builder(const std::filesystem::path& path, const TableBuilde
             if (scale > 28) {
                 unsupported_operation(path, "A NUMERIC scale must be between 0 and 28");
             }
+        }
+        if (column.type() == DataType::int64 && engine == EngineVersion::jet4) {
+            unsupported_operation(path, "LONG LONG columns are ACE-only and cannot be created in a Jet4 V2000/V2003 file");
         }
         if (column.auto_number() && column.type() != DataType::int32) {
             unsupported_operation(path, "Only LONG columns can be AutoNumber columns");
@@ -221,6 +227,9 @@ void validate_table_builder(const std::filesystem::path& path, const TableBuilde
             if (column->type() == DataType::numeric) {
                 unsupported_operation(path, "Jet4 NUMERIC index keys are not yet writable");
             }
+            if (column->type() == DataType::int64) {
+                unsupported_operation(path, "LONG LONG index keys are not yet writable");
+            }
             if (column->type() == DataType::text || column->type() == DataType::memo) {
                 const auto requested_order = column->text_sort_order().value_or(TextSortOrder{1033, 0});
                 const Jet4TextSortOrder stored_order{
@@ -257,47 +266,14 @@ std::vector<std::uint8_t> encode_int32_index_key(std::int32_t value) {
     return key;
 }
 
-std::array<std::uint8_t, 2> ascii_legacy_index_code(char value) {
-    static constexpr std::array<std::uint8_t, 26> letter_codes{
-        0x4a, 0x4c, 0x4d, 0x4f, 0x51, 0x53, 0x55, 0x57, 0x59,
-        0x5b, 0x5c, 0x5e, 0x60, 0x62, 0x64, 0x66, 0x68, 0x69,
-        0x6b, 0x6d, 0x6f, 0x71, 0x73, 0x75, 0x76, 0x78,
-    };
-    static constexpr std::array<std::uint8_t, 10> digit_codes{
-        0x36, 0x38, 0x3a, 0x3c, 0x3e, 0x40, 0x42, 0x44, 0x46, 0x48,
-    };
-
-    if (value >= 'A' && value <= 'Z') {
-        return {letter_codes[static_cast<std::size_t>(value - 'A')], 0};
-    }
-    if (value >= 'a' && value <= 'z') {
-        return {letter_codes[static_cast<std::size_t>(value - 'a')], 0};
-    }
-    if (value >= '0' && value <= '9') {
-        return {digit_codes[static_cast<std::size_t>(value - '0')], 0};
-    }
-    if (value == ' ') {
-        return {0x07, 0};
-    }
-    if (value == '_') {
-        return {0x2b, 0x03};
-    }
-    return {0, 0};
-}
-
 std::vector<std::uint8_t> encode_parent_name_index_key(std::int32_t parent_id,
-                                                      std::string_view table_name) {
+                                                      std::string_view table_name,
+                                                      const ColumnDefinition& name_column) {
     auto key = encode_int32_index_key(parent_id);
-    key.push_back(0x7f);
-    for (char character : table_name) {
-        const auto code = ascii_legacy_index_code(character);
-        key.push_back(code[0]);
-        if (code[1] != 0) {
-            key.push_back(code[1]);
-        }
-    }
-    key.push_back(0x01);
-    key.push_back(0x00);
+    // The MSysObjects.Name column uses General Legacy in Jet4 and General in ACE; encode the key
+    // with the column's own collation so Jackcess' catalog lookup finds the new object.
+    const auto name_key = encode_jet4_index_key(name_column, Value{std::string(table_name)}, false);
+    key.insert(key.end(), name_key.begin(), name_key.end());
     return key;
 }
 
@@ -991,12 +967,12 @@ NamedIndex find_named_index(const std::filesystem::path& path,
 }
 
 void create_jet4_table(const std::filesystem::path& path,
-                       DatabaseFormat format,
+                       EngineVersion engine,
                        const TableBuilder& table,
                        PageWriteUndo* undo) {
-    validate_table_builder(path, table);
-    if (format != DatabaseFormat::v2000 && format != DatabaseFormat::v2003) {
-        unsupported_operation(path, "Initial table schema creation currently supports Jet4 V2000 and V2003 files only");
+    validate_table_builder(path, table, engine);
+    if (!has_jet4_page_layout(engine)) {
+        unsupported_operation(path, "Table schema creation currently supports Jet4/ACE files only");
     }
 
     std::vector<std::pair<std::uint64_t, std::vector<std::uint8_t>>> page_updates;
@@ -1012,8 +988,9 @@ void create_jet4_table(const std::filesystem::path& path,
 
     {
         const PageFile file = PageFile::open(path);
-        if (file.format().version != EngineVersion::jet4 || file.format().page_size != 4096) {
-            unsupported_operation(path, "Table schema creation requires a Jet4 4 KB page database");
+        if (!has_jet4_page_layout(file.format().version) || file.format().page_size != 4096 ||
+            file.format().version != engine) {
+            unsupported_operation(path, "Table schema creation requires a Jet4 or ACE 4 KB page database");
         }
         expected_page_count = file.page_count();
         const std::uint64_t continuation_count =
@@ -1086,12 +1063,21 @@ void create_jet4_table(const std::filesystem::path& path,
         }
         page_updates.emplace_back(2, std::move(updated_system_definition));
 
+        const auto name_column = std::find_if(system_definition.columns.begin(),
+                                              system_definition.columns.end(),
+                                              [](const auto& column) {
+            return column.name == "Name" && column.type == 0x0a;
+        });
+        if (name_column == system_definition.columns.end() || !name_column->text_sort_order) {
+            unsupported_operation(path, "MSysObjects does not expose a writable Name column");
+        }
         auto parent_name_page = file.read_page(parent_name_index.root_page_number);
         parent_name_page = insert_index_entry(file,
                                               2,
                                               parent_name_index.root_page_number,
                                               std::move(parent_name_page),
-                                              {encode_parent_name_index_key(*parent->id, table.name()),
+                                              {encode_parent_name_index_key(*parent->id, table.name(),
+                                                                            *name_column),
                                                catalog_row_page_number,
                                                catalog_row_number});
         page_updates.emplace_back(parent_name_index.root_page_number, std::move(parent_name_page));

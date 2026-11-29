@@ -186,10 +186,12 @@ public:
     // @throws DatabaseError on I/O failure, an unsupported format, or a file needing a codec.
     static Database open(const std::filesystem::path& path);
 
-    // Opens an existing Jet4 database with the requested access mode. ACE currently permits read-only mode only.
+    // Opens an existing Jet4 or ACE database with the requested access mode. Read-write ACE
+    // handles accept ordinary local-table edits; encoded files and MSISAM containers are rejected.
     // Read-write handles hold an exclusive advisory lock until all dependent handles are closed.
     // @param path database file to open.
     // @param mode read_only or read_write.
+    // @throws DatabaseError with unsupported_operation for an encoded read-write open.
     static Database open(const std::filesystem::path& path, DatabaseOpenMode mode);
 
     // Opens a database whose bytes already live in memory. The buffer must contain the whole
@@ -221,14 +223,16 @@ public:
                            DatabaseFormat format,
                            const std::vector<TableBuilder>& tables);
 
-    // Creates a new empty local table inside an existing Jet4 V2000/V2003 database opened read-write.
-    // The same column, index, and naming rules as the `create(path, format, tables)` overload apply.
+    // Creates a new empty local table inside an existing Jet4 V2000/V2003 or ACE V2007-V2019 database
+    // opened read-write. The same column, index, and naming rules as the `create(path, format, tables)`
+    // overload apply, except that ACE databases also accept LONG LONG (int64) columns; complex,
+    // calculated, and extended-date columns are not created.
     // The write is journaled: a failure before the batch flush leaves the file unchanged.
     // The returned Table refers to the new empty table; the schema catalogs of this handle are updated.
     // @param builder the table to create (columns and initial indexes).
     // @return a handle to the newly created table.
     // @throws DatabaseError with unsupported_operation when the handle is read-only, the database is not
-    //   a writable Jet4 V2000/V2003 file, a table or system object with the same name exists, or the
+    //   a writable Jet4/ACE 4 KB page file, a table or system object with the same name exists, or the
     //   builder requests an unsupported table shape; with io_error when the batch cannot be journaled.
     Table create_table(const TableBuilder& builder);
 
@@ -242,7 +246,7 @@ public:
     const std::vector<DatabaseDiagnostic>& diagnostics() const;
     // Returns local tables discovered in the database, including system tables.
     std::vector<Table> tables() const;
-    // Returns the stored Jet4 database property blocks.
+    // Returns the stored Jet4 or ACE database property blocks.
     std::vector<PropertyMapInfo> property_maps() const;
     // Writes the raw property records; changing only PropertyInfo::value has no effect.
     void save_property_maps(const std::vector<PropertyMapInfo>& maps);
