@@ -50,6 +50,10 @@ constexpr std::uint32_t long_value_inline_flag = 0x80000000u;
 constexpr std::uint32_t long_value_other_page_flag = 0x40000000u;
 constexpr std::uint64_t jet4_v2000_max_long_value_row_size = 2032;
 constexpr std::uint64_t long_value_page_pointer_size = 4;
+// Table-definition column flag marking a LONG AutoNumber column.
+constexpr std::uint8_t auto_number_column_flag = 0x04;
+// Table-definition header offset holding the last AutoNumber value written (Jet4 V2000/V2003).
+constexpr std::uint64_t next_auto_number_offset = 20;
 
 std::uint32_t read_u24_le(const std::vector<std::uint8_t>& bytes, std::uint64_t offset) {
     return static_cast<std::uint32_t>(bytes[offset]) |
@@ -2946,8 +2950,25 @@ std::vector<RowId> append_rows_impl(Jet4WriteContext& context,
             std::any_of(definition.columns.begin(), definition.columns.end(),
                         [](const auto& column) { return column.default_expression.has_value(); });
         const bool has_validators = !allow_catalog_table && has_column_validators(context, table_index);
+        std::vector<std::size_t> auto_number_columns;
+        if (!allow_catalog_table) {
+            for (std::size_t index = 0; index < definition.columns.size(); ++index) {
+                if ((definition.columns[index].flags & auto_number_column_flag) != 0) {
+                    auto_number_columns.push_back(index);
+                }
+            }
+        }
+        const bool honor_explicit_auto_numbers =
+            context.allow_auto_number_insert != nullptr &&
+            table_index < context.allow_auto_number_insert->size() &&
+            (*context.allow_auto_number_insert)[table_index];
+        std::int32_t next_auto_number = 0;
+        if (!auto_number_columns.empty()) {
+            next_auto_number = static_cast<std::int32_t>(
+                read_u32(file.read_page(table.definition_page_number), next_auto_number_offset));
+        }
         std::optional<std::vector<std::vector<Value>>> resolved_rows;
-        if (has_defaults || has_validators) {
+        if (has_defaults || has_validators || !auto_number_columns.empty()) {
             resolved_rows = input_rows;
             for (auto& row : *resolved_rows) {
                 if (row.size() > definition.columns.size()) {
@@ -2960,6 +2981,22 @@ std::vector<RowId> append_rows_impl(Jet4WriteContext& context,
                         if (column.default_expression && std::holds_alternative<std::monostate>(row[i])) {
                             row[i] = evaluate_column_default(file, table, column);
                         }
+                    }
+                }
+                for (const std::size_t auto_column : auto_number_columns) {
+                    const auto& cell = row[auto_column];
+                    if (honor_explicit_auto_numbers && std::holds_alternative<std::int32_t>(cell)) {
+                        const auto explicit_value = std::get<std::int32_t>(cell);
+                        if (explicit_value > next_auto_number) {
+                            next_auto_number = explicit_value;
+                        }
+                        row[auto_column] = explicit_value;
+                    } else {
+                        if (next_auto_number == std::numeric_limits<std::int32_t>::max()) {
+                            unsupported_table_write(file, table.name, "AutoNumber counter is exhausted");
+                        }
+                        ++next_auto_number;
+                        row[auto_column] = next_auto_number;
                     }
                 }
                 if (has_validators) {
@@ -3174,6 +3211,11 @@ std::vector<RowId> append_rows_impl(Jet4WriteContext& context,
         write_u32(updated_definition_page,
                   16,
                   definition.row_count + static_cast<std::uint32_t>(rows.size()));
+        if (!auto_number_columns.empty()) {
+            write_u32(updated_definition_page,
+                      next_auto_number_offset,
+                      static_cast<std::uint32_t>(next_auto_number));
+        }
         for (std::size_t physical_index = 0;
              physical_index < definition.physical_indexes.size();
              ++physical_index) {
@@ -3506,7 +3548,25 @@ void update_jet4_row_impl(Jet4WriteContext& context,
             validated_values = values;
             apply_column_validators(context, table_index, *validated_values);
         }
-        const auto& effective_values = validated_values ? *validated_values : values;
+        std::optional<std::vector<Value>> auto_number_values;
+        if (!property_bytes &&
+            std::any_of(definition.columns.begin(), definition.columns.end(), [](const auto& column) {
+                return (column.flags & auto_number_column_flag) != 0;
+            })) {
+            // AutoNumber values are immutable during updates: restore the stored value regardless
+            // of what the caller passed, so the counter and existing keys stay consistent.
+            auto_number_values = validated_values ? *validated_values : values;
+            const auto old_values = decode_row_values(file, table, definition, old_row);
+            const std::size_t count = std::min(auto_number_values->size(), old_values.size());
+            for (std::size_t index = 0; index < count; ++index) {
+                if ((definition.columns[index].flags & auto_number_column_flag) != 0) {
+                    (*auto_number_values)[index] = old_values[index];
+                }
+            }
+        }
+        const auto& effective_values = auto_number_values
+                                           ? *auto_number_values
+                                           : (validated_values ? *validated_values : values);
         std::optional<std::uint16_t> legacy_property_column;
         if (property_bytes) {
             const auto column = std::find_if(definition.columns.begin(), definition.columns.end(),

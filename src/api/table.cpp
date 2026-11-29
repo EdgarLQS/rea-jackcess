@@ -22,6 +22,11 @@ ColumnBuilder& ColumnBuilder::with_scale(std::uint8_t scale) noexcept {
     return *this;
 }
 
+ColumnBuilder& ColumnBuilder::with_auto_number(bool enabled) noexcept {
+    auto_number_ = enabled;
+    return *this;
+}
+
 const std::string& ColumnBuilder::name() const noexcept {
     return name_;
 }
@@ -40,6 +45,10 @@ const std::optional<std::uint8_t>& ColumnBuilder::precision() const noexcept {
 
 const std::optional<std::uint8_t>& ColumnBuilder::scale() const noexcept {
     return scale_;
+}
+
+bool ColumnBuilder::auto_number() const noexcept {
+    return auto_number_;
 }
 
 TableBuilder::TableBuilder(std::string name) : name_(std::move(name)) {}

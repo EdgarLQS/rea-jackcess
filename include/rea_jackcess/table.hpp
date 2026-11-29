@@ -66,6 +66,10 @@ public:
     // Declares a NUMERIC column's scale (0-28 fractional digits). Jackcess defaults to 0 when
     // unset. Ignored for other column types.
     ColumnBuilder& with_scale(std::uint8_t scale) noexcept;
+    // Marks the column as an AutoNumber. Only LONG columns support this in the current milestone;
+    // generation and counter maintenance follow Jet4/Jet4 V2000/V2003 (see Table::add_row).
+    // The optional flag (default true) sets the state.
+    ColumnBuilder& with_auto_number(bool enabled = true) noexcept;
     // The declared column name.
     const std::string& name() const noexcept;
     // The declared logical type.
@@ -76,6 +80,8 @@ public:
     const std::optional<std::uint8_t>& precision() const noexcept;
     // The declared NUMERIC scale, or nullopt when the default is used.
     const std::optional<std::uint8_t>& scale() const noexcept;
+    // Whether the column is declared as an AutoNumber.
+    bool auto_number() const noexcept;
 
 private:
     std::string name_;
@@ -83,6 +89,7 @@ private:
     std::optional<TextSortOrder> text_sort_order_;
     std::optional<std::uint8_t> precision_;
     std::optional<std::uint8_t> scale_;
+    bool auto_number_ = false;
 };
 
 // One column of a multi-column index definition: which column and its sort direction.
@@ -344,8 +351,10 @@ public:
     // Adds one row to an explicitly read-write database; returns its physical location.
     // Supported indexes on the table are updated in the same write.
     // Current Jet4 support covers BOOLEAN, fixed BYTE/SHORT/LONG/MONEY/SINGLE/DOUBLE/GUID and
-    // variable TEXT/BINARY/MEMO/OLE columns. A BOOLEAN is stored in the row NULL mask, so a
+    // variable TEXT/BINARY/MEMO/OLE/NUMERIC columns. A BOOLEAN is stored in the row NULL mask, so a
     // NULL boolean is written as FALSE and cannot be distinguished after reading it back.
+    // For an AutoNumber LONG column a NULL cell generates the next value and advances the stored
+    // counter; an explicit value is only honored after allow_auto_number_insert(true).
     RowId add_row(const std::vector<Value>& values);
     // Adds a batch of rows and returns their physical locations in input order.
     std::vector<RowId> add_rows(const std::vector<std::vector<Value>>& rows);
@@ -358,6 +367,14 @@ public:
 
     // Builds an index over the current rows of a writable local Jet4 table.
     void add_index(const IndexBuilder& index);
+
+    // Whether explicit values may be inserted into this table's AutoNumber columns. Defaults to
+    // false, matching Jackcess: while disabled a supplied AutoNumber value is replaced by the next
+    // generated value. The setting is per database handle and is not stored in the file.
+    // @param enabled true to honor explicit AutoNumber values (advancing the counter past them).
+    void allow_auto_number_insert(bool enabled);
+    // The current explicit-insert setting for this table's AutoNumber columns.
+    bool allow_auto_number_insert() const;
 
 private:
     explicit Table(std::shared_ptr<detail::TableState> state);

@@ -50,6 +50,7 @@ struct DatabaseState {
     std::map<std::string, std::shared_ptr<CustomLinkedSource>> custom_linked_sources; // Custom sources by name.
     std::vector<std::vector<ColumnInfo>> columns;           // Public column info per table.
     std::vector<std::vector<ColumnValidator>> column_validators; // Per-column write validators.
+    std::vector<bool> allow_auto_number_insert;              // Per-table explicit AutoNumber-insert setting.
     ErrorHandler error_handler;                             // Database-level decode error handler.
     std::vector<std::vector<IndexInfo>> indexes;            // Public index info per table.
     std::vector<DatabaseDiagnostic> diagnostics;            // Non-fatal problems encountered while opening.

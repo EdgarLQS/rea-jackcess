@@ -182,6 +182,7 @@ DatabaseState::DatabaseState(PageFile source_file,
     columns.reserve(schema.tables.size());
     column_validators.reserve(schema.tables.size());
     indexes.reserve(schema.tables.size());
+    allow_auto_number_insert.assign(schema.tables.size(), false);
     for (const auto& table : schema.tables) {
         std::vector<ColumnInfo> table_columns;
         table_columns.reserve(table.definition.columns.size());
@@ -1817,7 +1818,8 @@ std::vector<RowId> Table::add_rows(const std::vector<std::vector<Value>>& rows) 
                                      state.database->write_mutex,
                                      nullptr,
                                      &state.database->columns,
-                                     &state.database->column_validators};
+                                     &state.database->column_validators,
+                                     &state.database->allow_auto_number_insert};
     return detail::append_jet4_rows(context, state.schema_index, rows);
 }
 
@@ -1830,7 +1832,8 @@ void Table::update_row(RowId row_id, const std::vector<Value>& values) {
                                      state.database->write_mutex,
                                      nullptr,
                                      &state.database->columns,
-                                     &state.database->column_validators};
+                                     &state.database->column_validators,
+                                     &state.database->allow_auto_number_insert};
     detail::run_jet4_write_operation(context, [&] {
         detail::update_jet4_row(context, state.schema_index, row_id, values);
     });
@@ -1846,6 +1849,24 @@ void Table::delete_row(RowId row_id) {
     detail::run_jet4_write_operation(context, [&] {
         detail::delete_jet4_row(context, state.schema_index, row_id);
     });
+}
+
+void Table::allow_auto_number_insert(bool enabled) {
+    const auto& state = checked_state(state_);
+    std::lock_guard<std::recursive_mutex> lock(state.database->write_mutex);
+    if (state.schema_index >= state.database->allow_auto_number_insert.size()) {
+        throw std::out_of_range("Table schema index is outside the database catalog");
+    }
+    state.database->allow_auto_number_insert[state.schema_index] = enabled;
+}
+
+bool Table::allow_auto_number_insert() const {
+    const auto& state = checked_state(state_);
+    std::lock_guard<std::recursive_mutex> lock(state.database->write_mutex);
+    if (state.schema_index >= state.database->allow_auto_number_insert.size()) {
+        throw std::out_of_range("Table schema index is outside the database catalog");
+    }
+    return state.database->allow_auto_number_insert[state.schema_index];
 }
 
 void Table::add_index(const IndexBuilder& index) {
@@ -2148,6 +2169,7 @@ Table Database::create_table(const TableBuilder& builder) {
         state_->schema.tables.push_back(std::move(schema));
         state_->columns.push_back(std::move(table_columns));
         state_->column_validators.emplace_back(state_->schema.tables.back().definition.columns.size());
+        state_->allow_auto_number_insert.push_back(false);
         state_->indexes.push_back(public_indexes(state_->schema.tables.back().definition));
     });
 

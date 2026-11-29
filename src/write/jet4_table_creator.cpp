@@ -167,6 +167,9 @@ void validate_table_builder(const std::filesystem::path& path, const TableBuilde
                 unsupported_operation(path, "A NUMERIC scale must be between 0 and 28");
             }
         }
+        if (column.auto_number() && column.type() != DataType::int32) {
+            unsupported_operation(path, "Only LONG columns can be AutoNumber columns");
+        }
         if (std::any_of(names.begin(), names.end(), [&](std::string_view previous) {
                 return equals_ascii_case_insensitive(previous, column.name());
             })) {
@@ -722,7 +725,9 @@ std::vector<std::vector<std::uint8_t>> build_table_definition_pages(
             page[column_offset + 11] = column.precision().value_or(18);
             page[column_offset + 12] = column.scale().value_or(0);
         }
-        page[column_offset + 15] = boolean_column || storage != nullptr ? 0x03 : 0x02;
+        page[column_offset + 15] = static_cast<std::uint8_t>(
+            (boolean_column || storage != nullptr ? 0x03 : 0x02) |
+            (column.auto_number() ? 0x04 : 0x00));
         page[column_offset + 16] = 0;
         write_u32(page, column_offset + 17, 0);
         write_u16(page,

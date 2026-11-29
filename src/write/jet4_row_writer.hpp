@@ -26,6 +26,7 @@ struct Jet4WriteContext {
     PageWriteUndo* undo = nullptr;                              // Optional before-image recorder.
     const std::vector<std::vector<ColumnInfo>>* columns = nullptr;             // Public column info (for validation).
     const std::vector<std::vector<ColumnValidator>>* column_validators = nullptr; // Per-column validators.
+    const std::vector<bool>* allow_auto_number_insert = nullptr; // Per-table explicit AutoNumber insert flags.
 };
 
 // Runs `operation` under the write mutex, rejecting it when the handle is not writable or its write

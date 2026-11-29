@@ -211,6 +211,9 @@ int main(int argc, char** argv) {
                         row.push_back(std::monostate{});
                     }
                 }
+                // SRID is an AutoNumber column; honor the explicit value so the index check below
+                // can look for 4242, matching Jackcess' allowAutoNumberInsert=true behavior.
+                table->allow_auto_number_insert(true);
                 const auto row_id = table->add_row(row);
                 check(table->row_count_header() == 4,
                       "inserting into a real Access table did not raise the row count");

@@ -252,6 +252,70 @@ void test_numeric_columns(const TemporaryDirectory& directory,
     }
 }
 
+// LONG AutoNumber columns generate sequential values, replace explicit values unless enabled,
+// honor explicit values once enabled, preserve the stored value on update, and keep the counter
+// across a reopen.
+void test_auto_number_columns(const TemporaryDirectory& directory,
+                              DatabaseFormat format,
+                              const std::string& suffix) {
+    const auto path = directory.file("autonumber-" + suffix + ".mdb");
+    Database::create(path, format);
+    {
+        auto database = Database::open(path, DatabaseOpenMode::read_write);
+        expect_unsupported("AutoNumber on TEXT", [&] {
+            database.create_table(TableBuilder("BadText").add_column(
+                ColumnBuilder("Id", DataType::text).with_auto_number()));
+        });
+        expect_unsupported("AutoNumber on SHORT", [&] {
+            database.create_table(TableBuilder("BadShort").add_column(
+                ColumnBuilder("Id", DataType::int16).with_auto_number()));
+        });
+
+        auto table = database.create_table(
+            TableBuilder("Auto")
+                .add_column(ColumnBuilder("Id", DataType::int32).with_auto_number())
+                .add_column("Name", DataType::text));
+        check(!table.allow_auto_number_insert(), "AutoNumber insert must default to disabled");
+        const auto first_ids = table.add_rows({{std::monostate{}, std::string("a")},
+                                               {std::monostate{}, std::string("b")},
+                                               {std::monostate{}, std::string("c")}});
+        check(first_ids.size() == 3, "AutoNumber batch did not return three RowIds");
+        check(std::get<std::int32_t>(table.rows().next()->at(0)) == 1,
+              "first generated AutoNumber was not 1");
+
+        // Explicit values are ignored (replaced) while the setting is disabled.
+        table.add_row({std::int32_t{-5}, std::string("d")});
+        // Enabling the setting honors explicit values and advances the counter.
+        table.allow_auto_number_insert(true);
+        check(table.allow_auto_number_insert(), "allow_auto_number_insert did not stay enabled");
+        table.add_row({std::int32_t{100}, std::string("e")});
+        table.add_row({std::monostate{}, std::string("f")});
+
+        // Updates keep the stored AutoNumber value even when the caller supplies another one.
+        table.update_row(first_ids.front(),
+                         {std::int32_t{999}, std::string("a-updated")});
+    }
+    {
+        auto reopened = Database::open(path, DatabaseOpenMode::read_write);
+        auto table = find_table(reopened, "Auto");
+        check(!table.allow_auto_number_insert(),
+              "AutoNumber insert setting must reset to disabled after reopen");
+        table.add_row({std::monostate{}, std::string("g")});
+
+        auto cursor = table.rows();
+        std::vector<std::int32_t> ids;
+        std::vector<std::string> names;
+        while (const auto row = cursor.next()) {
+            ids.push_back(std::get<std::int32_t>(row->at(0)));
+            names.push_back(std::get<std::string>(row->at(1)));
+        }
+        check(ids == std::vector<std::int32_t>({1, 2, 3, 4, 100, 101, 102}),
+              "AutoNumber generation or counter persistence is wrong");
+        check(names.front() == "a-updated" && names.back() == "g",
+              "AutoNumber updates disturbed other columns");
+    }
+}
+
 void run(DatabaseFormat format, const std::string& suffix) {
     TemporaryDirectory directory;
     test_create_table_in_existing_database(directory, format, suffix);
@@ -260,6 +324,7 @@ void run(DatabaseFormat format, const std::string& suffix) {
     test_create_table_rejects_duplicate_name(directory, format, suffix);
     test_create_table_failure_leaves_file_unchanged(directory, format, suffix);
     test_numeric_columns(directory, format, suffix);
+    test_auto_number_columns(directory, format, suffix);
 }
 
 }  // namespace
