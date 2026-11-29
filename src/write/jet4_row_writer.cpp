@@ -667,6 +667,19 @@ EncodedRow encode_row(const PageFile& file,
                     invalid_column_value(file, table, column, "BINARY value exceeds the column's byte limit");
                 }
                 variable_values[column.variable_table_index] = binary_value->bytes;
+            } else if (variable_type->public_type == DataType::numeric) {
+                const auto* decimal_value = std::get_if<DecimalValue>(&value);
+                if (decimal_value == nullptr) {
+                    invalid_column_value(file, table, column, "Row value does not match its NUMERIC column type");
+                }
+                std::array<std::uint8_t, 17> encoded;
+                try {
+                    encoded = jet4_numeric_bytes(decimal_value->text, column.precision, column.scale);
+                } catch (const std::invalid_argument& error) {
+                    invalid_column_value(file, table, column, error.what());
+                }
+                variable_values[column.variable_table_index] =
+                    std::vector<std::uint8_t>(encoded.begin(), encoded.end());
             } else if (variable_type->public_type == DataType::memo ||
                        variable_type->public_type == DataType::ole) {
                 std::vector<std::uint8_t> long_value;

@@ -60,17 +60,29 @@ public:
     // Sets the stored text sort order; indexed TEXT accepts General Legacy, General, General 97,
     // and the Jackcess 5.2.0 General Legacy fallback descriptors (LCID 1049, 1055, and 1058, version 0).
     ColumnBuilder& with_text_sort_order(std::uint16_t lcid, std::int8_t version) noexcept;
+    // Declares a NUMERIC column's precision (1-28 total significant digits). Jackcess defaults to
+    // 18 when unset. Ignored for other column types.
+    ColumnBuilder& with_precision(std::uint8_t precision) noexcept;
+    // Declares a NUMERIC column's scale (0-28 fractional digits). Jackcess defaults to 0 when
+    // unset. Ignored for other column types.
+    ColumnBuilder& with_scale(std::uint8_t scale) noexcept;
     // The declared column name.
     const std::string& name() const noexcept;
     // The declared logical type.
     DataType type() const noexcept;
     // The text sort order for TEXT/MEMO columns, or nullopt when none was set.
     const std::optional<TextSortOrder>& text_sort_order() const noexcept;
+    // The declared NUMERIC precision, or nullopt when the default is used.
+    const std::optional<std::uint8_t>& precision() const noexcept;
+    // The declared NUMERIC scale, or nullopt when the default is used.
+    const std::optional<std::uint8_t>& scale() const noexcept;
 
 private:
     std::string name_;
     DataType type_;
     std::optional<TextSortOrder> text_sort_order_;
+    std::optional<std::uint8_t> precision_;
+    std::optional<std::uint8_t> scale_;
 };
 
 // One column of a multi-column index definition: which column and its sort direction.

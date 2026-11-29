@@ -154,6 +154,19 @@ void validate_table_builder(const std::filesystem::path& path, const TableBuilde
             column.type() != DataType::memo) {
             unsupported_operation(path, "A text sort order can only be set on TEXT or MEMO columns");
         }
+        if ((column.precision() || column.scale()) && column.type() != DataType::numeric) {
+            unsupported_operation(path, "A precision or scale can only be set on a NUMERIC column");
+        }
+        if (column.type() == DataType::numeric) {
+            const auto precision = column.precision().value_or(18);
+            const auto scale = column.scale().value_or(0);
+            if (precision < 1 || precision > 28) {
+                unsupported_operation(path, "A NUMERIC precision must be between 1 and 28");
+            }
+            if (scale > 28) {
+                unsupported_operation(path, "A NUMERIC scale must be between 0 and 28");
+            }
+        }
         if (std::any_of(names.begin(), names.end(), [&](std::string_view previous) {
                 return equals_ascii_case_insensitive(previous, column.name());
             })) {
@@ -201,6 +214,9 @@ void validate_table_builder(const std::filesystem::path& path, const TableBuilde
             }
             if (column->type() == DataType::ole) {
                 unsupported_operation(path, "Jet4 cannot index OLE columns");
+            }
+            if (column->type() == DataType::numeric) {
+                unsupported_operation(path, "Jet4 NUMERIC index keys are not yet writable");
             }
             if (column->type() == DataType::text || column->type() == DataType::memo) {
                 const auto requested_order = column->text_sort_order().value_or(TextSortOrder{1033, 0});
@@ -701,6 +717,10 @@ std::vector<std::vector<std::uint8_t>> build_table_definition_pages(
         if (const auto& sort_order = column.text_sort_order()) {
             write_u16(page, column_offset + 11, sort_order->lcid);
             page[column_offset + 14] = static_cast<std::uint8_t>(sort_order->version);
+        }
+        if (column.type() == DataType::numeric) {
+            page[column_offset + 11] = column.precision().value_or(18);
+            page[column_offset + 12] = column.scale().value_or(0);
         }
         page[column_offset + 15] = boolean_column || storage != nullptr ? 0x03 : 0x02;
         page[column_offset + 16] = 0;

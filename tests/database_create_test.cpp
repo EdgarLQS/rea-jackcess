@@ -5633,7 +5633,7 @@ void test_unsupported_table_schema_preserves_destination(const TemporaryDirector
     const auto original_bytes = read_bytes(path);
 
     rea_jackcess::TableBuilder unsupported_table("Unsupported");
-    unsupported_table.add_column("Amount", rea_jackcess::DataType::numeric);
+    unsupported_table.add_column("Amount", rea_jackcess::DataType::int64);
     expect_error(rea_jackcess::DatabaseErrorCode::unsupported_operation, [&] {
         auto database = rea_jackcess::Database::create(
             path,
@@ -5645,7 +5645,7 @@ void test_unsupported_table_schema_preserves_destination(const TemporaryDirector
           "unsupported table schema modified the existing destination");
 
     rea_jackcess::TableBuilder v2003_unsupported_table("Unsupported");
-    v2003_unsupported_table.add_column("Amount", rea_jackcess::DataType::numeric);
+    v2003_unsupported_table.add_column("Amount", rea_jackcess::DataType::int64);
     expect_error(rea_jackcess::DatabaseErrorCode::unsupported_operation, [&] {
         auto database = rea_jackcess::Database::create(
             path,

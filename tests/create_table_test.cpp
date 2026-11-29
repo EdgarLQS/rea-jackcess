@@ -11,12 +11,14 @@
 
 namespace {
 
+using rea_jackcess::ColumnBuilder;
 using rea_jackcess::DataType;
 using rea_jackcess::Database;
 using rea_jackcess::DatabaseError;
 using rea_jackcess::DatabaseErrorCode;
 using rea_jackcess::DatabaseFormat;
 using rea_jackcess::DatabaseOpenMode;
+using rea_jackcess::DecimalValue;
 using rea_jackcess::IndexBuilder;
 using rea_jackcess::Table;
 using rea_jackcess::TableBuilder;
@@ -193,6 +195,63 @@ void test_create_table_failure_leaves_file_unchanged(const TemporaryDirectory& d
           "rejected create_table calls changed the object count");
 }
 
+// NUMERIC columns default to precision 18 / scale 0 (matching Jackcess) and accept decimal values
+// that fit the declared scale and precision; a value needing rounding or exceeding the precision
+// is rejected without disturbing existing rows.
+void test_numeric_columns(const TemporaryDirectory& directory,
+                          DatabaseFormat format,
+                          const std::string& suffix) {
+    const auto path = directory.file("numeric-" + suffix + ".mdb");
+    Database::create(path, format);
+    {
+        auto database = Database::open(path, DatabaseOpenMode::read_write);
+        auto table = database.create_table(
+            TableBuilder("Nums")
+                .add_column(ColumnBuilder("Raw", DataType::numeric))
+                .add_column(ColumnBuilder("Scaled", DataType::numeric)
+                                .with_precision(18)
+                                .with_scale(4)));
+        check(table.columns().size() == 2, "NUMERIC columns were not created");
+        check(table.columns()[0].type == DataType::numeric &&
+                  table.columns()[1].type == DataType::numeric,
+              "NUMERIC columns have the wrong logical type");
+        check(table.columns()[0].precision == 18 && table.columns()[0].scale == 0,
+              "NUMERIC default precision/scale are wrong");
+        check(table.columns()[1].precision == 18 && table.columns()[1].scale == 4,
+              "declared NUMERIC precision/scale are wrong");
+
+        table.add_rows({{DecimalValue{"12"}, DecimalValue{"1234.5678"}},
+                        {DecimalValue{"-7"}, DecimalValue{"-0.0001"}},
+                        {DecimalValue{"0"}, DecimalValue{"0"}}});
+
+        expect_unsupported("NUMERIC value needs rounding", [&] {
+            table.add_row({DecimalValue{"12.5"}, DecimalValue{"1"}});
+        });
+        expect_unsupported("NUMERIC value exceeds scale", [&] {
+            table.add_row({DecimalValue{"1"}, DecimalValue{"1.23456"}});
+        });
+        expect_unsupported("NUMERIC value exceeds precision", [&] {
+            table.add_row({DecimalValue{"1234567890123456789"}, DecimalValue{"1"}});
+        });
+        check(table.row_count_header() == 3, "rejected NUMERIC rows changed the row count");
+    }
+    {
+        auto reopened = Database::open(path);
+        auto table = find_table(reopened, "Nums");
+        auto cursor = table.rows();
+        std::vector<std::string> raw;
+        std::vector<std::string> scaled;
+        while (const auto row = cursor.next()) {
+            raw.push_back(std::get<DecimalValue>(row->at(0)).text);
+            scaled.push_back(std::get<DecimalValue>(row->at(1)).text);
+        }
+        check(raw == std::vector<std::string>({"12", "-7", "0"}),
+              "NUMERIC scale-0 values did not round-trip");
+        check(scaled == std::vector<std::string>({"1234.5678", "-0.0001", "0.0000"}),
+              "NUMERIC scale-4 values did not round-trip");
+    }
+}
+
 void run(DatabaseFormat format, const std::string& suffix) {
     TemporaryDirectory directory;
     test_create_table_in_existing_database(directory, format, suffix);
@@ -200,6 +259,7 @@ void run(DatabaseFormat format, const std::string& suffix) {
     test_create_table_rejected_on_read_only_handle(directory, format, suffix);
     test_create_table_rejects_duplicate_name(directory, format, suffix);
     test_create_table_failure_leaves_file_unchanged(directory, format, suffix);
+    test_numeric_columns(directory, format, suffix);
 }
 
 }  // namespace

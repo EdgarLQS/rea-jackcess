@@ -31,6 +31,16 @@ std::int64_t jet4_money_scaled_value(std::string_view text);
 // malformed text.
 std::array<std::uint8_t, 16> jet4_guid_bytes(std::string_view text);
 
+// Converts a decimal text to the 17 bytes Jet4 stores for a NUMERIC value: a sign byte (non-zero
+// means negative) followed by the magnitude scaled to `scale` fractional digits as a 128-bit
+// integer whose four 4-byte groups are stored little-endian within each group. Throws
+// std::invalid_argument when the text is not a decimal number, has more non-zero fractional
+// digits than `scale` (rounding would lose data), has more than `precision` significant digits,
+// or does not fit in 128 bits.
+std::array<std::uint8_t, 17> jet4_numeric_bytes(std::string_view text,
+                                                std::uint8_t precision,
+                                                std::uint8_t scale);
+
 // Parses the ISO_LOCAL_DATE_TIME text the reader produces into the Access date serial Jet4
 // stores. The seconds field and fraction are optional and either 'T' or a space may separate the
 // date and time, so a decoded value can be written back unchanged. Returns nullopt and fills

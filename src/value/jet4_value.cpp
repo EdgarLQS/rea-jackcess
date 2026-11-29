@@ -912,6 +912,146 @@ std::int64_t jet4_money_scaled_value(std::string_view text) {
     return -static_cast<std::int64_t>(magnitude);
 }
 
+std::array<std::uint8_t, 17> jet4_numeric_bytes(std::string_view text,
+                                                std::uint8_t precision,
+                                                std::uint8_t scale) {
+    if (text.empty()) {
+        throw std::invalid_argument("NUMERIC value must be a decimal number");
+    }
+
+    std::size_t index = 0;
+    bool negative = false;
+    if (text[index] == '+' || text[index] == '-') {
+        negative = text[index] == '-';
+        if (++index == text.size()) {
+            throw std::invalid_argument("NUMERIC value must be a decimal number");
+        }
+    }
+
+    std::string digits;
+    digits.reserve(text.size());
+    std::int64_t fraction_digits = 0;
+    bool decimal_separator_seen = false;
+    bool digit_seen = false;
+    for (; index < text.size() && text[index] != 'e' && text[index] != 'E'; ++index) {
+        const char character = text[index];
+        if (character == '.') {
+            if (decimal_separator_seen) {
+                throw std::invalid_argument("NUMERIC value must be a decimal number");
+            }
+            decimal_separator_seen = true;
+            continue;
+        }
+        if (character < '0' || character > '9') {
+            throw std::invalid_argument("NUMERIC value must be a decimal number");
+        }
+        digit_seen = true;
+        digits.push_back(character);
+        if (decimal_separator_seen) {
+            ++fraction_digits;
+        }
+    }
+    if (!digit_seen) {
+        throw std::invalid_argument("NUMERIC value must be a decimal number");
+    }
+
+    bool negative_exponent = false;
+    std::uint64_t exponent = 0;
+    if (index < text.size()) {
+        ++index;
+        if (index < text.size() && (text[index] == '+' || text[index] == '-')) {
+            negative_exponent = text[index] == '-';
+            ++index;
+        }
+        if (index == text.size()) {
+            throw std::invalid_argument("NUMERIC exponent must contain decimal digits");
+        }
+        for (; index < text.size(); ++index) {
+            const char character = text[index];
+            if (character < '0' || character > '9') {
+                throw std::invalid_argument("NUMERIC exponent must contain decimal digits");
+            }
+            const std::uint64_t digit = static_cast<std::uint64_t>(character - '0');
+            if (exponent > (1000000ULL - digit) / 10) {
+                throw std::invalid_argument("NUMERIC exponent is outside the supported range");
+            }
+            exponent = exponent * 10 + digit;
+        }
+    }
+
+    // The value equals `digits * 10^-value_scale`.
+    const std::int64_t exponent_shift =
+        negative_exponent ? -static_cast<std::int64_t>(exponent) : static_cast<std::int64_t>(exponent);
+    if (fraction_digits - exponent_shift > 1000000 || fraction_digits - exponent_shift < -1000000) {
+        throw std::invalid_argument("NUMERIC value is outside the supported range");
+    }
+    const std::int64_t value_scale = fraction_digits - exponent_shift;
+
+    // Scale the digit string to exactly `scale` fractional digits, rejecting any digits that would
+    // be rounded away.
+    const std::int64_t target_scale = static_cast<std::int64_t>(scale);
+    if (value_scale > target_scale) {
+        const std::int64_t drop = value_scale - target_scale;
+        if (drop > static_cast<std::int64_t>(digits.size())) {
+            if (digits.find_first_not_of('0') != std::string::npos) {
+                throw std::invalid_argument("NUMERIC value has non-zero digits beyond the column scale");
+            }
+            digits.clear();
+        } else {
+            const std::size_t retained = digits.size() - static_cast<std::size_t>(drop);
+            if (digits.find_first_not_of('0', retained) != std::string::npos) {
+                throw std::invalid_argument("NUMERIC value has non-zero digits beyond the column scale");
+            }
+            digits.resize(retained);
+        }
+    } else if (value_scale < target_scale) {
+        const std::int64_t pad = target_scale - value_scale;
+        if (pad > static_cast<std::int64_t>(precision) + 1 &&
+            digits.find_first_not_of('0') != std::string::npos) {
+            throw std::invalid_argument("NUMERIC value is outside the column precision");
+        }
+        digits.append(static_cast<std::size_t>(pad), '0');
+    }
+
+    const auto first_significant = digits.find_first_not_of('0');
+    if (first_significant == std::string::npos) {
+        return {}; // Zero: sign byte 0 and an all-zero magnitude.
+    }
+    digits.erase(0, first_significant);
+    if (digits.size() > static_cast<std::size_t>(precision)) {
+        throw std::invalid_argument("NUMERIC value has more significant digits than the column precision");
+    }
+    if (digits.size() > 39) {
+        throw std::invalid_argument("NUMERIC value exceeds the 128-bit storage range");
+    }
+
+    // Build the magnitude as a big-endian 128-bit integer.
+    std::array<std::uint8_t, 16> big_endian{};
+    for (const char digit : digits) {
+        unsigned int carry = static_cast<unsigned int>(digit - '0');
+        for (int byte_index = 15; byte_index >= 0; --byte_index) {
+            const unsigned int value =
+                static_cast<unsigned int>(big_endian[static_cast<std::size_t>(byte_index)]) * 10u + carry;
+            big_endian[static_cast<std::size_t>(byte_index)] = static_cast<std::uint8_t>(value & 0xffu);
+            carry = value >> 8;
+        }
+        if (carry != 0) {
+            throw std::invalid_argument("NUMERIC value exceeds the 128-bit storage range");
+        }
+    }
+
+    // Jet4 stores each 4-byte group little-endian (the inverse of fixNumericByteOrder) and writes
+    // 0x80 for a negative value.
+    std::array<std::uint8_t, 17> encoded{};
+    encoded[0] = negative ? 0x80 : 0x00;
+    for (std::size_t group = 0; group < 4; ++group) {
+        for (std::size_t offset = 0; offset < 4; ++offset) {
+            encoded[1 + group * 4 + offset] = big_endian[group * 4 + (3 - offset)];
+        }
+    }
+    return encoded;
+}
+
 std::array<std::uint8_t, 16> jet4_guid_bytes(std::string_view text) {
     if (text.size() == 38 && text.front() == '{' && text.back() == '}') {
         text.remove_prefix(1);
