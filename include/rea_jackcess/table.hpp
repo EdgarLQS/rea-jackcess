@@ -378,9 +378,10 @@ public:
     // Appends one column to a writable local Jet4/ACE table definition, matching Jackcess
     // TableUpdater.addColumn: the column definition and name are added and the table header counts
     // are bumped. Existing rows are not rewritten, so the new column reads as NULL in them.
-    // Supported types are BOOLEAN, fixed integral/float/GUID/date, TEXT, BINARY and NUMERIC;
-    // MEMO and OLE need usage-map rows and are rejected. Throws unsupported_operation for an
-    // unsupported type, a duplicate name, a MAX columns table, or a table with deleted columns.
+    // Supported types are BOOLEAN, fixed integral/float/GUID/date, TEXT, BINARY, NUMERIC, MEMO and
+    // OLE; a MEMO/OLE column adds two usage-map rows to the table's selector page. Throws
+    // unsupported_operation for an unsupported type, a duplicate name, a MAX columns table, a
+    // table with deleted columns, a second same-type AutoNumber, or a selector page without room.
     // @param column the new column's name and type.
     void add_column(const ColumnBuilder& column);
 

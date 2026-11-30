@@ -13,7 +13,8 @@ struct Jet4TemplateView {
     std::size_t size;         // Template length in bytes.
 };
 
-// Returns the embedded empty-database template for `format` (v2000 or v2003), used to seed a new file.
+// Returns the embedded empty-database template for `format` (v2000/v2003 Jet4, v2016/v2019 ACE),
+// used to seed a new file. Returns a null view for a format with no template.
 Jet4TemplateView jet4_template(DatabaseFormat format) noexcept;
 
 }

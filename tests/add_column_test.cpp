@@ -17,6 +17,7 @@
 
 namespace {
 
+using rea_jackcess::BlobValue;
 using rea_jackcess::ColumnBuilder;
 using rea_jackcess::Database;
 using rea_jackcess::DatabaseError;
@@ -24,6 +25,7 @@ using rea_jackcess::DatabaseErrorCode;
 using rea_jackcess::DatabaseFormat;
 using rea_jackcess::DatabaseOpenMode;
 using rea_jackcess::DataType;
+using rea_jackcess::MemoValue;
 using rea_jackcess::Table;
 using rea_jackcess::TableBuilder;
 using rea_jackcess::Value;
@@ -191,6 +193,44 @@ void test_add_column_across_many_columns(const std::filesystem::path& path, Data
     }
 }
 
+void test_add_long_value_column(const std::filesystem::path& path, DatabaseFormat format) {
+    std::filesystem::remove(path);
+    Database::create(path, format, {TableBuilder("Lv").add_column("Id", DataType::int32)});
+    {
+        auto database = Database::open(path, DatabaseOpenMode::read_write);
+        auto table = find_table(database, "Lv");
+        table.add_row({std::int32_t{1}});
+        table.add_column(ColumnBuilder("Note", DataType::memo));
+        table.add_column(ColumnBuilder("Obj", DataType::ole));
+        check(table.columns().size() == 3, "adding MEMO/OLE columns did not grow the table");
+        // Existing rows read the new long-value columns as NULL.
+        auto cursor = table.rows();
+        while (const auto row = cursor.next()) {
+            check(is_null(row->at(1)) && is_null(row->at(2)),
+                  "an existing row did not read the new long-value columns as NULL");
+        }
+        table.add_row({std::int32_t{2}, MemoValue{"hello"}, BlobValue{std::vector<std::uint8_t>{1, 2, 3}}});
+    }
+    {
+        auto database = Database::open(path);
+        auto table = find_table(database, "Lv");
+        std::optional<std::string> memo;
+        const std::vector<std::uint8_t>* blob = nullptr;
+        std::vector<std::uint8_t> blob_copy;
+        auto cursor = table.rows();
+        while (const auto row = cursor.next()) {
+            if (std::get<std::int32_t>(row->at(0)) == 2) {
+                memo = std::get<MemoValue>(row->at(1)).text;
+                blob_copy = std::get<BlobValue>(row->at(2)).bytes;
+                blob = &blob_copy;
+            }
+        }
+        check(memo && *memo == "hello", "the MEMO value added after add_column did not round-trip");
+        check(blob && *blob == std::vector<std::uint8_t>({1, 2, 3}),
+              "the OLE value added after add_column did not round-trip");
+    }
+}
+
 void test_rejections(const std::filesystem::path& path, DatabaseFormat format) {
     std::filesystem::remove(path);
     Database::create(path, format,
@@ -201,12 +241,6 @@ void test_rejections(const std::filesystem::path& path, DatabaseFormat format) {
     auto table = find_table(database, "R");
     expect_unsupported("duplicate column name", [&] {
         table.add_column(ColumnBuilder("note", DataType::int32));
-    });
-    expect_unsupported("MEMO column", [&] {
-        table.add_column(ColumnBuilder("Big", DataType::memo));
-    });
-    expect_unsupported("OLE column", [&] {
-        table.add_column(ColumnBuilder("Blob", DataType::ole));
     });
     expect_unsupported("invalid name", [&] {
         table.add_column(ColumnBuilder("bad-name", DataType::int32));
@@ -233,11 +267,13 @@ int main(int argc, char** argv) {
             test_add_fixed_column_with_existing_rows(base.string() + "-fixed.mdb", DatabaseFormat::v2000);
             test_add_variable_column_with_existing_rows(base.string() + "-var.mdb", DatabaseFormat::v2000);
             test_add_column_across_many_columns(base.string() + "-wide.mdb", DatabaseFormat::v2000);
+            test_add_long_value_column(base.string() + "-lv.mdb", DatabaseFormat::v2000);
             test_rejections(base.string() + "-reject.mdb", DatabaseFormat::v2000);
         } else if (profile == "v2003") {
             test_add_fixed_column_with_existing_rows(base.string() + "-fixed.mdb", DatabaseFormat::v2003);
             test_add_variable_column_with_existing_rows(base.string() + "-var.mdb", DatabaseFormat::v2003);
             test_add_column_across_many_columns(base.string() + "-wide.mdb", DatabaseFormat::v2003);
+            test_add_long_value_column(base.string() + "-lv.mdb", DatabaseFormat::v2003);
             test_rejections(base.string() + "-reject.mdb", DatabaseFormat::v2003);
         } else {
             std::cerr << "unknown profile " << profile << '\n';

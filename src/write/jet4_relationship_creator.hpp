@@ -58,6 +58,14 @@ struct Jet4ColumnPlacement {
     std::uint8_t precision = 0;             // NUMERIC precision (0 otherwise).
     std::uint8_t scale = 0;                 // NUMERIC scale (0 otherwise).
     std::optional<Jet4TextSortOrder> text_sort_order; // TEXT/MEMO collation.
+    // For MEMO/OLE: the two usage-map rows (owned pages, free space) appended to the definition.
+    struct LongValueUsageMap {
+        std::uint8_t owned_row_number = 0;     // Row of the column's LVAL owned-page map.
+        std::uint32_t owned_page_number = 0;   // Page holding that row.
+        std::uint8_t free_row_number = 0;      // Row of the column's LVAL free-space map.
+        std::uint32_t free_page_number = 0;    // Page holding that row.
+    };
+    std::optional<LongValueUsageMap> long_value_usage_map;
 };
 
 // Builds the pages of a definition with one appended column. The new column block and its name are

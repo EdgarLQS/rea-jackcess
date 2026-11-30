@@ -1404,6 +1404,54 @@ std::vector<std::uint8_t>& mutable_page(std::map<std::uint64_t, std::vector<std:
     return pages.emplace(page_number, file.read_page(page_number)).first->second;
 }
 
+// Appends `count` empty usage-map rows (69 bytes each, inline map with no owned pages) to the
+// table's selector usage-map page, growing the row directory and shrinking the free-space header.
+// On success returns true and fills `row_numbers` with the zero-based new row numbers; returns
+// false when the page has no room.
+bool append_empty_usage_map_rows(const PageFile& file,
+                                 const std::string& table_name,
+                                 std::map<std::uint64_t, std::vector<std::uint8_t>>& staged_pages,
+                                 std::uint64_t page_number,
+                                 std::uint8_t count,
+                                 std::vector<std::uint8_t>& row_numbers) {
+    constexpr std::uint64_t usage_map_row_size = 69;
+    constexpr std::uint64_t row_directory_offset = 14;
+    auto& page = mutable_page(staged_pages, file, page_number);
+    if (page.size() != file.format().page_size ||
+        page[0] != static_cast<std::uint8_t>(PageType::data)) {
+        throw_table_error(DatabaseErrorCode::corrupted_file, file, table_name,
+                          "Usage-map selector page is not a data page", page_number);
+    }
+    const std::uint16_t row_count = read_u16(page, 12);
+    const std::uint64_t new_count = static_cast<std::uint64_t>(row_count) + count;
+    const std::uint16_t last_row_start =
+        row_count == 0 ? static_cast<std::uint16_t>(page.size())
+                       : static_cast<std::uint16_t>(read_u16(page, row_directory_offset +
+                                                                     static_cast<std::uint64_t>(row_count - 1) * 2) &
+                                                    0x1fff);
+    const std::uint64_t directory_end = row_directory_offset + (new_count + 1) * 2;
+    if (new_count > 255 || last_row_start < count * usage_map_row_size ||
+        last_row_start - count * usage_map_row_size < directory_end) {
+        return false;
+    }
+    for (std::uint8_t i = 0; i < count; ++i) {
+        const auto row_number = static_cast<std::uint16_t>(row_count + i);
+        const auto start = static_cast<std::uint16_t>(last_row_start - (i + 1) * usage_map_row_size);
+        write_u16(page, row_directory_offset + static_cast<std::uint64_t>(row_number) * 2, start);
+        std::fill(page.begin() + static_cast<std::ptrdiff_t>(start),
+                  page.begin() + static_cast<std::ptrdiff_t>(start + usage_map_row_size), 0);
+    }
+    write_u16(page, 12, static_cast<std::uint16_t>(new_count));
+    const auto old_free = read_u16(page, 2);
+    const auto consumed = static_cast<std::uint64_t>(count) * (usage_map_row_size + 2);
+    write_u16(page, 2, static_cast<std::uint16_t>(old_free >= consumed ? old_free - consumed : 0));
+    row_numbers.clear();
+    for (std::uint8_t i = 0; i < count; ++i) {
+        row_numbers.push_back(static_cast<std::uint8_t>(row_count + i));
+    }
+    return true;
+}
+
 void update_usage_map_row(const PageFile& file,
                           const std::string& table_name,
                           std::map<std::uint64_t, std::vector<std::uint8_t>>& staged_pages,
@@ -3539,10 +3587,6 @@ TableDefinition add_jet4_column(Jet4WriteContext& context, std::size_t table_ind
         unsupported_table_write(file, table.name,
                                 "Adding a column supports BOOLEAN, fixed integral/float, TEXT, BINARY and NUMERIC columns only");
     }
-    if (jet4_is_long_value_type(column.type())) {
-        unsupported_table_write(file, table.name,
-                                "Adding a MEMO or OLE column is not yet supported");
-    }
     if (column.type() == DataType::numeric) {
         const auto precision = column.precision().value_or(18);
         const auto scale = column.scale().value_or(0);
@@ -3582,6 +3626,8 @@ TableDefinition add_jet4_column(Jet4WriteContext& context, std::size_t table_ind
     }
 
     Jet4ColumnPlacement placement{};
+    // Holds the selector-page edit when a MEMO/OLE column appends usage-map rows.
+    std::map<std::uint64_t, std::vector<std::uint8_t>> selector_page_updates;
     placement.column_number = static_cast<std::uint16_t>(definition.columns.size());
     std::uint16_t max_id = 0;
     std::uint64_t fixed_size = 0;
@@ -3625,11 +3671,31 @@ TableDefinition add_jet4_column(Jet4WriteContext& context, std::size_t table_ind
         if (column.type() == DataType::numeric) {
             placement.length = 17;
         }
+        if (jet4_is_long_value_type(column.type())) {
+            // MEMO/OLE columns keep their payload in LVAL pages and add two usage-map rows on the
+            // table's selector page. Reject when that page has no room rather than corrupt it.
+            placement.length = 0;
+            std::vector<std::uint8_t> row_numbers;
+            if (!append_empty_usage_map_rows(file, table.name, selector_page_updates,
+                                             definition.owned_pages.page_number, 2, row_numbers)) {
+                unsupported_table_write(file, table.name,
+                                        "Usage-map selector page has no room for a new MEMO/OLE column");
+            }
+            Jet4ColumnPlacement::LongValueUsageMap map;
+            map.owned_row_number = row_numbers.at(0);
+            map.owned_page_number = static_cast<std::uint32_t>(definition.owned_pages.page_number);
+            map.free_row_number = row_numbers.at(1);
+            map.free_page_number = static_cast<std::uint32_t>(definition.owned_pages.page_number);
+            placement.long_value_usage_map = map;
+        }
     }
 
     auto write = definition_with_added_jet4_column(file, table, definition, placement, column.name(),
                                                    file.page_count());
     Jet4StagedPages staged;
+    for (auto& update : selector_page_updates) {
+        staged.pages.insert_or_assign(update.first, std::move(update.second));
+    }
     stage_definition_write(file, staged, std::move(write));
     write_jet4_schema_pages(context, file, table.name, staged, {});
     auto updated = read_table_definition(context.file, table.definition_page_number);

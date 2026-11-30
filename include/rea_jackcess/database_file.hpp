@@ -34,10 +34,13 @@ enum class FileFormat {
     msisam,         // MSISAM container.
 };
 
-// Target format for Database::create (new database).
+// Target format for Database::create (new database). v2000/v2003 seed a Jet4 file; v2016/v2019
+// seed an ACE file from the pinned Jackcess empty templates.
 enum class DatabaseFormat {
     v2000, // Create an Access 2000 (Jet4 V2000) database.
     v2003, // Create an Access 2003 (Jet4 V2003) database.
+    v2016, // Create an ACE 2016 (.accdb) database.
+    v2019, // Create an ACE 2019 (.accdb) database.
 };
 
 // Stable failure categories reported through DatabaseError.

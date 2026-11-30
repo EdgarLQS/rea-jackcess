@@ -12,6 +12,14 @@ add_test(NAME cli_create_v2003
     COMMAND rea_jackcess_cli create "${CMAKE_CURRENT_BINARY_DIR}/cli-created-v2003.mdb" v2003)
 set_tests_properties(cli_create_v2003 PROPERTIES PASS_REGULAR_EXPRESSION "Created empty Jet4 V2003")
 
+add_test(NAME cli_create_v2016
+    COMMAND rea_jackcess_cli create "${CMAKE_CURRENT_BINARY_DIR}/cli-created-v2016.accdb" v2016)
+set_tests_properties(cli_create_v2016 PROPERTIES PASS_REGULAR_EXPRESSION "Created empty ACE V2016")
+
+add_test(NAME cli_create_v2019
+    COMMAND rea_jackcess_cli create "${CMAKE_CURRENT_BINARY_DIR}/cli-created-v2019.accdb" v2019)
+set_tests_properties(cli_create_v2019 PROPERTIES PASS_REGULAR_EXPRESSION "Created empty ACE V2019")
+
 add_executable(rea_jackcess_tests database_file_test.cpp)
 target_link_libraries(rea_jackcess_tests PRIVATE rea_jackcess::core)
 target_include_directories(rea_jackcess_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
@@ -167,6 +175,11 @@ foreach(create_table_format v2000 v2003)
     add_test(NAME create_table_${create_table_format}
         COMMAND rea_jackcess_create_table_tests ${create_table_format})
 endforeach()
+
+# Database::create seeds ACE V2016/V2019 files from the pinned templates and creates tables.
+add_executable(rea_jackcess_ace_create_tests ace_create_test.cpp)
+target_link_libraries(rea_jackcess_ace_create_tests PRIVATE rea_jackcess::core)
+add_test(NAME ace_create COMMAND rea_jackcess_ace_create_tests)
 
 # Table::add_column appends a column to an existing definition; existing rows read it as NULL.
 add_executable(rea_jackcess_add_column_tests add_column_test.cpp)

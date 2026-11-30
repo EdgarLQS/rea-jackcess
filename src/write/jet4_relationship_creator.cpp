@@ -52,6 +52,12 @@ constexpr std::uint32_t relation_delete_null_flag = 0x2000;
 constexpr std::uint32_t relation_left_outer_flag = 0x01000000;
 constexpr std::uint32_t relation_right_outer_flag = 0x02000000;
 
+void write_u24_le(std::vector<std::uint8_t>& bytes, std::uint64_t offset, std::uint32_t value) {
+    bytes[offset] = static_cast<std::uint8_t>(value & 0xff);
+    bytes[offset + 1] = static_cast<std::uint8_t>((value >> 8) & 0xff);
+    bytes[offset + 2] = static_cast<std::uint8_t>((value >> 16) & 0xff);
+}
+
 [[noreturn]] void throw_table_error(DatabaseErrorCode code,
                                     const PageFile& file,
                                     const std::string& table_name,
@@ -596,24 +602,64 @@ DefinitionWrite definition_with_added_jet4_column(const PageFile& file,
         name_entry.push_back(character);
         name_entry.push_back(0);
     }
-    const auto block_size = static_cast<std::uint32_t>(block.size() + name_entry.size());
+    // A long-value column adds a 10-byte usage-map entry placed after the index names (and after
+    // any existing long-value entries) but before the definition trailer.
+    std::vector<std::uint8_t> long_value_entry;
+    if (placement.long_value_usage_map) {
+        const auto& map = *placement.long_value_usage_map;
+        long_value_entry.resize(10, 0);
+        write_u16(long_value_entry, 0, placement.column_number);
+        long_value_entry[2] = map.owned_row_number;
+        write_u24_le(long_value_entry, 3, map.owned_page_number);
+        long_value_entry[6] = map.free_row_number;
+        write_u24_le(long_value_entry, 7, map.free_page_number);
+    }
+    const auto block_size =
+        static_cast<std::uint32_t>(block.size() + name_entry.size() + long_value_entry.size());
     const auto new_definition_size = definition_size + block_size;
+
+    // Locate the start of the long-value usage-map area: after the index names, skipping the
+    // existing long-value entries (10 bytes each) up to the trailer.
+    std::uint64_t index_names_end = names_end;
+    for (std::uint32_t index_position = 0; index_position < definition.logical_index_count; ++index_position) {
+        if (index_names_end + 2 > definition_size) {
+            throw_table_error(DatabaseErrorCode::corrupted_file, file, table.name,
+                              "Index name extends beyond the table definition");
+        }
+        index_names_end += 2 + read_u16(stream, index_names_end);
+    }
+    std::uint64_t long_value_area_end = index_names_end;
+    const auto existing_long_values = static_cast<std::uint64_t>(std::count_if(
+        definition.columns.begin(), definition.columns.end(), [](const auto& column) {
+            return column.type == 0x0b || column.type == 0x0c;
+        }));
+    for (std::uint64_t entry = 0; entry < existing_long_values; ++entry) {
+        if (long_value_area_end + 10 > definition_size - table_definition_trailer_size) {
+            throw_table_error(DatabaseErrorCode::corrupted_file, file, table.name,
+                              "Long-value usage map extends beyond the table definition");
+        }
+        long_value_area_end += 10;
+    }
 
     // Layout: header, row-count blocks, column blocks (new one last), index row-count blocks,
     // physical index blocks, logical index blocks, column names (new one last), index names,
-    // long-value maps, trailer. Only the column block and its name are inserted.
+    // long-value maps (new one last), trailer.
     const std::uint64_t column_blocks_end = row_counts_end + definition.columns.size() * column_definition_size;
     std::vector<std::uint8_t> rebuilt;
     rebuilt.reserve(stream.size() + block_size);
-    rebuilt.insert(rebuilt.end(), stream.begin(), stream.begin() + static_cast<std::ptrdiff_t>(column_blocks_end));
+    auto append_range = [&](std::uint64_t begin, std::uint64_t end) {
+        rebuilt.insert(rebuilt.end(), stream.begin() + static_cast<std::ptrdiff_t>(begin),
+                       stream.begin() + static_cast<std::ptrdiff_t>(end));
+    };
+    append_range(0, column_blocks_end);
     rebuilt.insert(rebuilt.end(), block.begin(), block.end());
-    rebuilt.insert(rebuilt.end(),
-                   stream.begin() + static_cast<std::ptrdiff_t>(column_blocks_end),
-                   stream.begin() + static_cast<std::ptrdiff_t>(names_end));
+    append_range(column_blocks_end, names_end);
     rebuilt.insert(rebuilt.end(), name_entry.begin(), name_entry.end());
-    // Everything after the column names (index names, long-value maps, trailer and any leftover
-    // bytes of the last page) follows unchanged.
-    rebuilt.insert(rebuilt.end(), stream.begin() + static_cast<std::ptrdiff_t>(names_end), stream.end());
+    append_range(names_end, long_value_area_end);
+    rebuilt.insert(rebuilt.end(), long_value_entry.begin(), long_value_entry.end());
+    // Everything after the long-value maps (trailer and any leftover bytes of the last page)
+    // follows unchanged.
+    append_range(long_value_area_end, stream.size());
 
     // Header: max column count (41), variable column count (43) and column count (45).
     write_u32(rebuilt, definition_size_offset, new_definition_size);

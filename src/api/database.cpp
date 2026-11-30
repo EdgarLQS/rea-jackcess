@@ -2084,11 +2084,16 @@ Database Database::create(const std::filesystem::path& path, DatabaseFormat form
 Database Database::create(const std::filesystem::path& path,
                            DatabaseFormat format,
                            const std::vector<TableBuilder>& tables) {
-    if (!tables.empty() && format != DatabaseFormat::v2000 && format != DatabaseFormat::v2003) {
+    if (!tables.empty() && format != DatabaseFormat::v2000 && format != DatabaseFormat::v2003 &&
+        format != DatabaseFormat::v2016 && format != DatabaseFormat::v2019) {
         throw DatabaseError(DatabaseErrorCode::unsupported_operation,
-                            "Initial table schema creation currently supports Jet4 V2000 and V2003 files only",
+                            "Initial table schema creation supports Jet4 V2000/V2003 and ACE V2016/V2019 files only",
                             path);
     }
+    // ACE formats seed an .accdb template and use the matching engine version for each table.
+    const EngineVersion engine = format == DatabaseFormat::v2016   ? EngineVersion::ace2016
+                                 : format == DatabaseFormat::v2019 ? EngineVersion::ace2019
+                                                                   : EngineVersion::jet4;
 
     if (detail::WriteJournal::pending(path)) {
         // The destination is replaced wholesale, so pre-images recorded for the old file must not
@@ -2110,7 +2115,7 @@ Database Database::create(const std::filesystem::path& path,
 
     auto staged = detail::stage_jet4_database(path, format);
     for (const auto& table : tables) {
-        detail::create_jet4_table(staged.temporary_path(), EngineVersion::jet4, table);
+        detail::create_jet4_table(staged.temporary_path(), engine, table);
     }
 
     {
