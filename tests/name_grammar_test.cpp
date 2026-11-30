@@ -5,6 +5,8 @@
 // The fixed JAR keeps an in-memory name map and table cache; this test pins the catalog-driven
 // behaviour of this library and the divergences from the JAR observed on these fixtures.
 
+#include "catalog/table_catalog.hpp"
+#include "page/page_file.hpp"
 #include "rea_jackcess/database.hpp"
 #include "rea_jackcess/table.hpp"
 
@@ -72,7 +74,7 @@ void expect_user_tables(const std::filesystem::path& path,
     auto tables = database.tables();
     std::vector<std::string> users;
     for (const auto& table : tables) {
-        if (table.is_user_table()) {
+        if (table.is_user_table() && table.is_listed()) {
             users.push_back(table.name());
         }
     }
@@ -93,14 +95,42 @@ void expect_user_tables(const std::filesystem::path& path,
     }
 }
 
-// Catalog grammar for the Jet4 fixtures. Every Type=1 row under the Tables container opens as a
-// table, but the (ParentId, Name) catalog index lists only the first row of each case-folded name,
-// so xµ is listed and its alias xμ is not; the fixed JAR's in-memory name map cancels both.
+void expect_catalog_tables(const std::filesystem::path& path,
+                           const std::vector<std::string>& expected) {
+    const auto file = rea_jackcess::detail::PageFile::open(path);
+    const auto catalog = rea_jackcess::detail::read_table_schema_catalog(file);
+    std::vector<std::string> users;
+    for (const auto& table : catalog.tables) {
+        if (table.is_user_table && table.is_listed) {
+            users.push_back(table.name);
+        }
+    }
+    bool same = users.size() == expected.size();
+    for (std::size_t index = 0; same && index < users.size(); ++index) {
+        same = users[index] == expected[index];
+    }
+    if (!same) {
+        std::string message = path.filename().string() + ": catalog user tables";
+        for (const auto& table : catalog.tables) {
+            if (table.is_user_table) {
+                message += " " + describe(table.name) + "(listed=" +
+                           (table.is_listed ? "true" : "false") + ")";
+            }
+        }
+        message += "; expected";
+        for (const auto& name : expected) {
+            message += " " + describe(name);
+        }
+        check(false, message);
+    }
+}
+
+// Every Type=1 row under the Tables container remains readable. The catalog index supplies the
+// enumeration order, then Jackcess keeps only the first case-insensitive name in its table set.
 void run_jet4_fixture(const std::filesystem::path& path) {
-    // Known regression: this library currently lists x\u03bc as well; the catalog index lists only
-    // the first case-folded row, so the expected set below is what this test should assert once the
-    // is_listed probe is corrected.
-    expect_user_tables(path, {"Plain", "xµ", "xμ", "Drop", "Hidden"});
+    const std::vector<std::string> expected{"Plain", "xµ", "Drop", "Hidden"};
+    expect_user_tables(path, expected);
+    expect_catalog_tables(path, expected);
 
     auto database = Database::open(path);
     auto tables = database.tables();
@@ -111,21 +141,24 @@ void run_jet4_fixture(const std::filesystem::path& path) {
           "Plain lost its primary key");
     check(first_column(*plain) == std::vector<std::int32_t>{1}, "Plain rows differ");
 
-    // xµ and xμ fold to the same catalog name and share one table definition page; only the
-    // row the catalog index returns first is listed.
+    // xµ and xμ fold to the same catalog name. Both rows remain readable, while only the first
+    // name in catalog-index order is listed.
     for (const auto* name : {"xµ", "xμ"}) {
         auto* table = find(tables, name);
         check(table != nullptr, std::string(name) + " is missing");
         check(first_column(*table) == std::vector<std::int32_t>({3, 4}),
               std::string(name) + ": rows differ");
-        // TODO(name-grammar): the is_listed probe currently reports both names listed (see README).
     }
-    // The shared definition page shows through the identical schema and index set.
+    check(find(tables, "xµ")->is_listed(), "xµ should be listed by the catalog index");
+    check(!find(tables, "xμ")->is_listed(), "xμ should be readable but absent from the catalog index");
+    // Both definitions retain their own primary-key index.
     check(find(tables, "xµ")->columns().size() == 1 &&
+              find(tables, "xµ")->indexes().size() == 1 &&
+              find(tables, "xμ")->columns().size() == 1 &&
               find(tables, "xμ")->indexes().size() == 1,
-          "the case-folded names resolved to different definitions");
+          "the case-folded catalog entries lost their definitions");
 
-    // Drop has no index; Hidden is the demoted F_FDD0 entry, flagged hidden in the catalog.
+    // Drop has no table index; Hidden is a renamed F_FFFE entry with the hidden flag.
     for (const auto* name : {"Drop", "Hidden"}) {
         auto* table = find(tables, name);
         check(table != nullptr, std::string(name) + " is missing");
@@ -135,9 +168,9 @@ void run_jet4_fixture(const std::filesystem::path& path) {
     }
     check(first_column(*find(tables, "Hidden")) == std::vector<std::int32_t>{2}, "Hidden row differs");
 
-    // The F_ name is not listed because its Type=1 entry was renamed to Hidden; the definition page
-    // itself is still reachable through that entry, exactly as in the catalog.
+    // The F_ name is not listed because its Type=1 entry was renamed to xμ or Hidden.
     check(find(tables, "F_FDD0") == nullptr, "the demoted F_FDD0 entry is still listed");
+    check(find(tables, "F_FFFE") == nullptr, "the demoted F_FFFE entry is still listed");
 }
 
 void run_ace_fixture(const std::filesystem::path& path) {

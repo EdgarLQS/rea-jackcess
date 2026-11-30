@@ -278,10 +278,10 @@ public:
     const std::string& name() const;
     const std::string& object_type() const;
     bool is_user_table() const;
-    // True when the stored MSysObjects (ParentId, Name) index lists this table under `name()`
-    // (Jackcess' getTableNames scope). A catalog entry whose name sorts beyond it there, such as an
-    // entry renamed in place to a shorter text or one hidden behind the case fold of another
-    // entry, is not listed unless a catalog index for it exists.
+    /// Reports whether Jackcess includes this table name in its name set.
+    /// @return true when the table is reached through the catalog index and wins case-insensitive
+    /// name de-duplication in that index's traversal order.
+    /// @throws std::logic_error if this Table is moved from.
     bool is_listed() const;
     bool is_linked() const;
     // True when MSysObjects marks the object hidden (flag 0x08).

@@ -9,10 +9,10 @@ import java.util.*;
  * the fixed Jackcess hit its case-insensitive new-name check first; names pasted into the catalog
  * by renaming an existing entry are accepted.
  *
- * <p>Usage: AceOdd <source.accdb> <target.accdb> <EscapedName>...
+ * <p>Usage: JackcessAceNameGrammarFixture <source.accdb> <target.accdb> <EscapedName>...
  */
-public final class AceOdd {
-    private AceOdd() {}
+public final class JackcessAceNameGrammarFixture {
+    private JackcessAceNameGrammarFixture() {}
 
     private static String unescape(String text) {
         StringBuilder builder = new StringBuilder();

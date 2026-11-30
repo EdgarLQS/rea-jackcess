@@ -6,12 +6,12 @@ import java.util.*;
 /**
  * Writes a Jet4 V2000/V2003 database with tables whose names exercise the catalog name grammar.
  *
- * <p>Usage: Orphan <database.mdb> <V2000|V2003>
+ * <p>Usage: JackcessNameGrammarFixture <database.mdb> <V2000|V2003>
  */
-public final class Orphan {
-    private Orphan() {}
+public final class JackcessNameGrammarFixture {
+    private JackcessNameGrammarFixture() {}
 
-    private static final String[] TABLES = {"Plain", "F_FDD0", "xµ", "xμ", "Drop"};
+    private static final String[] TABLES = {"Plain", "F_FDD0", "F_FFFE", "xµ", "Drop"};
 
     // The fixed 5.2.0 JAR returns rows only when the new map carries a ROWID entry; tables with an
     // invisible complex-value column also need a value for it on every row.
@@ -39,6 +39,9 @@ public final class Orphan {
                 .addColumn(new ColumnBuilder("Id", DataType.LONG))
                 .withPrimaryKey("Id")
                 .toTable(db);
+            new TableBuilder("F_FFFE")
+                .addColumn(new ColumnBuilder("Id", DataType.LONG))
+                .toTable(db);
             new TableBuilder("xµ")
                 .addColumn(new ColumnBuilder("Id", DataType.LONG))
                 .withPrimaryKey("Id")
@@ -59,31 +62,53 @@ public final class Orphan {
         }
     }
 
-    private static void writeRowsAndDemote(Path path, String format) throws IOException {
+    private static Map<String, Object> copyRow(Table table, Row row) {
+        Map<String, Object> copy = new LinkedHashMap<>();
+        for (Column column : table.getColumns()) {
+            copy.put(column.getName(), row.get(column.getName()));
+        }
+        return copy;
+    }
+
+    private static void writeRowsAndRenameCatalogRows(Path path, String format) throws IOException {
         try (Database db = new DatabaseBuilder().withPath(path)
                 .withFileFormat(Database.FileFormat.valueOf(format)).withReadOnly(false).open()) {
-            for (int index = 0; index < TABLES.length; index++) {
-                if ("xμ".equals(TABLES[index]) && db.getTable(TABLES[index]) == null) {
-                    // Folded alias of xµ: the same table and its rows.
-                    writeRow(db.getTable("xµ"), Map.of("Id", 3));
+            writeRow(db.getTable("Plain"), Map.of("Id", 1, "Text", "t"));
+            writeRow(db.getTable("F_FDD0"), Map.of("Id", 3));
+            writeRow(db.getTable("F_FDD0"), Map.of("Id", 4));
+            writeRow(db.getTable("F_FFFE"), Map.of("Id", 2));
+            writeRow(db.getTable("xµ"), Map.of("Id", 3));
+            writeRow(db.getTable("xµ"), Map.of("Id", 4));
+            writeRow(db.getTable("Drop"), Map.of("Id", 5));
+
+            Table objects = db.getSystemTable("MSysObjects");
+            List<Row> rowSnapshot = new ArrayList<>();
+            for (Row row : objects) {
+                rowSnapshot.add(row);
+            }
+
+            List<Row> rowsToReplace = new ArrayList<>();
+            List<Map<String, Object>> replacements = new ArrayList<>();
+            for (Row row : rowSnapshot) {
+                if (((Number) row.get("Type")).intValue() != 1) {
                     continue;
                 }
-                writeRow(db.getTable(TABLES[index]), Map.of("Id", index + 1, "Text", "t"));
-            }
-            // Demote F_FDD0: its Type=1 entry is renamed so the catalog no longer lists that name
-            // while the definition page itself stays readable as "Hidden" in the old id slot.
-            for (Row row : db.getSystemTable("MSysObjects")) {
-                if (((Number) row.get("Type")).intValue() == 1 && "F_FDD0".equals(row.get("Name"))) {
-                    Map<String, Object> copy = new LinkedHashMap<>();
-                    for (Column column : db.getSystemTable("MSysObjects").getColumns()) {
-                        copy.put(column.getName(), row.get(column.getName()));
+                String name = (String) row.get("Name");
+                if ("F_FDD0".equals(name) || "F_FFFE".equals(name)) {
+                    Map<String, Object> copy = copyRow(objects, row);
+                    if ("F_FDD0".equals(name)) {
+                        copy.put("Name", "xμ");
+                    } else {
+                        copy.put("Name", "Hidden");
+                        copy.put("Flags", ((Number) copy.get("Flags")).intValue() | 0x08);
                     }
-                    db.getSystemTable("MSysObjects").deleteRow(row);
-                    copy.put("Name", "Hidden");
-                    writeRow(db.getSystemTable("MSysObjects"), copy);
-                    System.out.println("demoted F_FDD0: definition page " + row.get("Id")
-                        + ", new catalog row " + row.getId());
+                    rowsToReplace.add(row);
+                    replacements.add(copy);
                 }
+            }
+            for (int index = 0; index < rowsToReplace.size(); ++index) {
+                objects.deleteRow(rowsToReplace.get(index));
+                writeRow(objects, replacements.get(index));
             }
         }
     }
@@ -91,7 +116,7 @@ public final class Orphan {
     private static void report(Path path) throws IOException {
         try (Database db = new DatabaseBuilder().withPath(path).open()) {
             System.out.println("user tables " + db.getTableNames());
-            for (String name : TABLES) {
+            for (String name : new String[] {"Plain", "xµ", "xμ", "Drop", "Hidden"}) {
                 Table table = db.getTable(name);
                 System.out.println(name + " -> " + (table == null ? "null" : table.getRowCount() + " rows"));
             }
@@ -103,7 +128,7 @@ public final class Orphan {
         String format = args.length > 1 ? args[1] : "V2000";
         Files.deleteIfExists(path);
         createTables(path, format);
-        writeRowsAndDemote(path, format);
+        writeRowsAndRenameCatalogRows(path, format);
         report(path);
     }
 }

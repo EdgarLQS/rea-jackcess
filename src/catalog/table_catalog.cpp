@@ -4,11 +4,12 @@
 #include "system_catalog.hpp"
 #include "../format/jet_format.hpp"
 #include "../index/index_cursor.hpp"
-#include "../value/text_codec.hpp"
+#include "../value/unicode_case.hpp"
 
 #include <algorithm>
+#include <map>
 #include <optional>
-#include <string_view>
+#include <set>
 #include <utility>
 #include <string>
 
@@ -30,88 +31,60 @@ void add_error(TableSchemaCatalog& catalog,
     catalog.errors.push_back({name, message, page_number});
 }
 
-// `entry` is the ascending (ParentId, Name) key of the catalog row as the index cursor returns it:
-// two 0x7F start flags, {ParentId, offset}, then the name's collation meta-text whose first byte is
-// 0x7F for a non-empty text or 0x00 for an empty one.
-std::optional<std::string_view> catalog_entry_text(const std::vector<std::uint8_t>& entry) {
-    constexpr std::size_t text_offset = 10;  // 2 start flags + ParentId + offset + text start flag
-    if (entry.size() < text_offset) {
+using CatalogRowLocation = std::pair<std::uint64_t, std::uint16_t>;
+
+// Access enumerates rows from the first MSysObjects index, then inserts names into separate
+// case-insensitive user/system sets. Mark only the first row for each name as listed. Using row
+// locations avoids decoding the index's compressed composite keys and preserves index traversal
+// order for names that compare equal in Java.
+std::optional<std::set<CatalogRowLocation>> listed_catalog_rows(
+    const PageFile& file,
+    const TableDefinition& catalog,
+    const std::vector<SystemCatalogObject>& objects) {
+    if (catalog.physical_indexes.empty() || catalog.physical_indexes.front().root_page_number == 0) {
         return std::nullopt;
     }
-    const bool printable = entry[text_offset - 1] == 0x7f;
-    std::string_view text(reinterpret_cast<const char*>(entry.data() + text_offset), entry.size() - text_offset);
-    if (!printable) {
-        const auto nul = text.find('\0');
-        text = nul == std::string_view::npos ? std::string_view{} : text.substr(0, nul);
-    }
-    return text;
-}
 
-// UTF-16 code-unit order over a UTF-8 text, matching Jackcess' String comparisons.
-int compare_utf8_units(std::string_view left, std::string_view right) {
-    std::u16string left_units;
-    std::u16string right_units;
+    const auto tables_container = std::find_if(objects.begin(), objects.end(), [](const auto& object) {
+        return object.type == 3 && object.name == "Tables";
+    });
+    if (tables_container == objects.end() || !tables_container->id) {
+        return std::nullopt;
+    }
+
     try {
-        left_units = utf8_to_utf16(left, left.size(), "Catalog name exceeds its UTF-16 limit");
-        right_units = utf8_to_utf16(right, right.size(), "Catalog name exceeds its UTF-16 limit");
-    } catch (const std::invalid_argument&) {
-        return 0;
-    }
-    const auto result = left_units.compare(right_units);
-    return result < 0 ? -1 : result > 0 ? 1 : 0;
-}
-
-// Access lists an object only when the (ParentId, Name) index lookup returns a row that carries
-// exactly the requested name. Table enumeration searches the index from its start, so a name whose
-// sort key extends past its own end (a longer text) can pull a row listed under a different name;
-// that row is not this object. The scan stops at the first entry at or past the probe: a row whose
-// own key is not the probe (for example because its case folding or length differs) is not listed.
-// When the index is missing or carries no key for the object's name, there is no listing information
-// and the object is treated as listed, so only the enumeration result is affected by this probe,
-// never the readability of the table.
-bool listed_in_catalog_index(const PageFile& file,
-                             const TableDefinition& catalog,
-                             std::int32_t id,
-                             const std::string& name) {
-    if (name.empty() || catalog.physical_indexes.empty()) {
-        return true;
-    }
-    // The ascending (ParentId, Name) key: two 0x7F start flags, then the four-byte ParentId, the
-    // four-byte {text offset, common prefix} pair and the name's collation meta-text.
-    constexpr std::size_t parent_id_offset = 2;
-    constexpr std::size_t name_offset_offset = parent_id_offset + 4;
-    constexpr std::size_t text_offset = parent_id_offset + 8;
-    try {
-        IndexEntryCursor cursor(file, "MSysObjects", 2, catalog.physical_indexes.front().root_page_number,
-                                std::nullopt, std::nullopt, false);
-        for (auto entry = cursor.next_entry(); entry; entry = cursor.next_entry()) {
-            const auto& stored = entry->key;
-            if (stored.size() <= text_offset) {
-                continue;
-            }
-            const std::uint32_t stored_id = static_cast<std::uint32_t>(stored[parent_id_offset]) |
-                                            (static_cast<std::uint32_t>(stored[parent_id_offset + 1]) << 8U) |
-                                            (static_cast<std::uint32_t>(stored[parent_id_offset + 2]) << 16U) |
-                                            (static_cast<std::uint32_t>(stored[parent_id_offset + 3]) << 24U);
-
-            if (static_cast<std::int32_t>(stored_id) != id) {
-                continue;
-            }
-
-            // A non-zero offset means the stored text differs from the probe; only a zero offset
-            // makes the stored text start with the probe itself.
-            if (stored[name_offset_offset] != 0 || stored[name_offset_offset + 1] != 0) {
-                return false;
-            }
-            const auto text = catalog_entry_text(stored);
-            return text && compare_utf8_units(*text, name) == 0;
+        IndexEntryCursor cursor(file, "MSysObjects", 2, catalog.physical_indexes.front().root_page_number);
+        std::map<CatalogRowLocation, const SystemCatalogObject*> objects_by_location;
+        for (const auto& object : objects) {
+            objects_by_location.emplace(CatalogRowLocation{object.page_number, object.row_number}, &object);
         }
+
+        std::set<CatalogRowLocation> rows;
+        std::vector<std::string> user_names;
+        std::vector<std::string> system_names;
+        while (const auto entry = cursor.next_entry()) {
+            const CatalogRowLocation location{entry->row.page_number, entry->row.row_number};
+            const auto object = objects_by_location.find(location);
+            if (object == objects_by_location.end() || object->second->parent_id != tables_container->id ||
+                object->second->type != table_object_type || !object->second->name) {
+                continue;
+            }
+
+            const auto flags = object->second->flags.value_or(0);
+            const bool is_system = (static_cast<std::uint32_t>(flags) & system_object_flags) != 0;
+            auto& names = is_system ? system_names : user_names;
+            const bool name_seen = std::any_of(names.begin(), names.end(), [&](const auto& name) {
+                return java_string_equals_ignore_case_utf8(name, *object->second->name);
+            });
+            if (!name_seen) {
+                names.push_back(*object->second->name);
+                rows.insert(location);
+            }
+        }
+        return rows;
     } catch (const DatabaseError&) {
-        return true;
+        return std::nullopt;
     }
-    // The object is opened from the catalog row that carries this name, so a missing index key is
-    // treated like a missing index.
-    return true;
 }
 
 }
@@ -126,6 +99,7 @@ TableSchemaCatalog read_table_schema_catalog(const PageFile& file) {
 
     const auto system_catalog = read_table_definition(file, 2);
     const auto objects = read_system_catalog_objects(file, system_catalog);
+    const auto catalog_listed_rows = listed_catalog_rows(file, system_catalog, objects);
     TableSchemaCatalog result;
     for (const auto& object : objects) {
         if (!object.type || (*object.type != table_object_type &&
@@ -210,9 +184,8 @@ TableSchemaCatalog read_table_schema_catalog(const PageFile& file) {
             }
             const bool is_hidden = object.flags &&
                                    (static_cast<std::uint32_t>(*object.flags) & hidden_object_flags) != 0;
-            const bool is_listed = object.parent_id.has_value()
-                                       ? listed_in_catalog_index(file, system_catalog, *object.id, name)
-                                       : true;
+            const bool is_listed = !catalog_listed_rows ||
+                                   catalog_listed_rows->count({object.page_number, object.row_number}) != 0;
             result.tables.push_back({
                 name,
                 static_cast<std::uint64_t>(*object.id),

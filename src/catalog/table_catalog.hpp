@@ -15,8 +15,7 @@ struct ReadableTableSchema {
     std::uint64_t definition_page_number;     // Page holding the table definition.
     std::string object_type;                  // MSysObjects type text (e.g. "Table", "Query").
     bool is_user_table;                       // True for a user (not system) table.
-    // True when the local table is listed by the MSysObjects (ParentId, Name) index: only the rows
-    // that index returns with the table name Jackcess matches exactly are listed there.
+    // True when the MSysObjects index traversal selects this row after case-insensitive name deduplication.
     bool is_listed = true;
     bool is_linked;                           // True for a linked (external) table.
     // MSysObjects carries a hidden flag (0x08) for objects Access hides from the UI.
