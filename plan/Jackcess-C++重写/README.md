@@ -6,7 +6,7 @@
 
 首期在原生 Linux x86_64 和 ARM64 上验收 Jet4 V2000/V2003 与 ACE V2007/V2010/V2016/V2019 普通库只读能力，先 Jet4，再逐版本收口 ACE。完整对齐 Jackcess 5.2.0 仍是长期目标。按[只读优先实施计划](09-只读优先实施计划.md)执行。
 
-历史快照为 REA `81afd3d`。Jet4 V2000/V2003 读写主链路已贯通；ACE V2007/V2010/V2016/V2019 既有库普通表行编辑、建表、索引、关系与属性保存已实现，复杂/计算/扩展日期/BIG_BINARY 表整表拒绝写入。Windows x86_64 全量 CTest 81/81 通过（1 项 perf 默认禁用）。P0 矩阵尚未冻结，P1/P2 未放行；ACE 复杂列写入、原生 Linux 两种架构、sanitizer CI 与 Access 实机回读仍待验证。详见[能力矩阵](03-Jackcess-5.2.0能力矩阵.md)和[交接说明](05-交接说明.md)。
+历史快照为 REA `81afd3d`。Jet4 V2000/V2003 读写主链路已贯通；ACE V2007/V2010/V2016/V2019 既有库普通表行编辑、建表、索引、关系与属性保存已实现，复杂/计算/扩展日期/BIG_BINARY 表整表拒绝写入。Windows x86_64 全量 CTest 81/81 通过（1 项 perf 默认禁用）；GitHub Actions 的 linux-x86_64、原生 linux-arm64、sanitizers 与两种架构 perf 任务全部成功。普通表可编辑里程碑可作为 `0.2.0-edit-preview` 发布候选（未打 tag）。ACE 复杂列写入、结构变更与 `MSysObjects` 页满扩展仍未开放。详见[能力矩阵](03-Jackcess-5.2.0能力矩阵.md)、[里程碑记录](19-普通表可编辑发布记录.md)和[交接说明](05-交接说明.md)。
 
 本机只读样本 `test_data_only_read/test_mdb.mdb`（SHA-256 `0bc0acb9c732de1e17c43c2d0a6019f7b5a62ccf83c5818a1bc42db7dbc460c6`）经 MDBTools 1.0.1 导出对照，系统目录 51 行的 `Id`、`ParentId`、`Name`、`Type`、`Flags` 均匹配。样本不纳入仓库测试资产；可重复的合成格式用例纳入 CTest。
 
