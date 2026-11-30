@@ -60,12 +60,12 @@ Jackcess 标签 `jackcess-5.2.0`，源码提交 `6159c680933625ffa952334b5e0e6b2
 | PR-01 | PropertyMap 名称匹配、类型/DDL 推导、NULL 和 flags | PropertyMapInfo::find/put/put_all / catalog | 已完成 | 通过 · C catalog（上述操作） | W03 |
 | PR-02 | 两版库/表属性读写和未知记录保留 | Database/Table::property_maps、save_property_maps / api、catalog | 已完成（属性块保存） | 通过 · C database_create、ace_write_v2019/props（写入→重开→读回、未知属性字节保留、不可复现排序拒绝且文件不变）；J 固定 5.2.0 读回 C++ 保存的 `CppNote` 与未知属性 | W03 |
 | PR-03 | 两版字面量默认值与基础校验 | Table::add_rows/update_row / write | 部分实现 | 通过 · C database_create；J「数值 BETWEEN」与「日期字面量默认值」等探针 | W03 |
-| PR-04 | 计算列和默认值的表达式求值、函数及区域行为 | 已支持部分规则与 ACE 已存值读取；完整求值待实现 | 未实现 | 未运行 · 完整求值 | W11 |
+| PR-04 | 计算列和默认值的表达式求值、函数及区域行为 | 已支持字面量默认值与文本 `&` 拼接；ACE 已存值读取；函数与完整引擎待实现 | 部分实现 | 通过 · C default_value（V2000/V2003 拼接与数值默认值）；函数求值属 W11 | W11 |
 | RL-01 | V2000 读取关系，写入时拒绝孤儿行 | Database::relationships、Table / api、write | 已完成 | 通过 · C foreign_key_v2000；J「已有外键的写入检查」 | W02 |
 | RL-02 | 同 RL-01，V2003 | 同 RL-01 | 已完成 | 通过 · C foreign_key_v2003；J「已有外键的写入检查」 | W02 |
 | RL-03 | RelationshipBuilder 创建关系及支持键的级联，两版 | Database::create_relationship / api、write | 部分实现 | 通过 · C relationship_create、foreign_key_v2000/v2003；J「外键级联执行」「关系创建」 | W02 |
-| RL-04 | LinkResolver 显式打开、CustomLinkResolver 惰性加载 | Database::open_linked_table / api；自定义快照按表临时物化，当前支持的列类型及完整 Jackcess 语义待扩展 | 部分实现 | 通过 · C database_create（V2000/V2003 文件链与 custom source、缺失 custom 表、缺失文件 `io_error`/目标路径、循环拒绝；`feece9c` 定向回归 8/8） | W04 |
-| RL-05 | Database.createLinkedTable 创建链接目录条目 | Database::create_linked_table / api | 部分实现 | 通过 · C database_create（当前文件链接） | W04 |
+| RL-04 | LinkResolver 显式打开、CustomLinkResolver 惰性加载 | Database::open_linked_table / api；自定义快照按表临时物化，当前支持的列类型及完整 Jackcess 语义待扩展 | 部分实现 | 通过 · C database_create（V2000/V2003 文件链与 custom source、缺失 custom 表、缺失文件 `io_error`/目标路径、循环拒绝；`feece9c` 定向回归 8/8）；J 固定 5.2.0 UNRESTRICTED 识别 C++ 创建的 file 链接并读远端行 | W04 |
+| RL-05 | Database.createLinkedTable 创建链接目录条目 | Database::create_linked_table / api | 部分实现 | 通过 · C database_create（当前文件链接）；J 固定 5.2.0 识别目录条目为 linked | W04 |
 
 ## ACE、复杂列和 OLE
 
@@ -82,7 +82,7 @@ Jackcess 标签 `jackcess-5.2.0`，源码提交 `6159c680933625ffa952334b5e0e6b2
 | AC-09 | V2016 普通表和 V2019 扩展语料读取 | Database、Table / format、catalog | 已完成 | 通过 · C ace_extra_read_v2016/v2019（固定 JAR 生成语料）；独立 UCanAccess/jetdb V2016 与 jackcess-dotnet V2019（BIGINT/EXT_DATE_TIME）语料均与固定 JAR 全表一致；`MSysResources.Data` 复合外键按 LONG 读出 | W05 |
 | AC-10 | 非标记 LONG 外键回退和异常关联结构 | Table::complex_values / catalog、api | 部分实现 | 通过 · C catalog（合成回退）；公开 ACE 语料检索均带 `COMPLEX_FK` 标记，真实非标记样本仍未运行 | W05 |
 | AC-11 | V2007/V2010/V2016/V2019 创建及既有库普通行写入 | Database::open(read_write)、create_table、Table::add_row/update_row/delete_row / api、write | 已完成（声明子集） | 通过（本机）· C ace_write_v2007/v2010/v2016/int64/v2019（新增、更新、删除、重开）、ace_create_v2016/v2019、ace_extras_v2016/v2019（关系/外键/索引/属性）、ace_props_v2019（未知属性保留）；J 固定 5.2.0 回读 CppMade/CppRel/CppNote；Access 16.0 build 17928 回读四版行修改及新建表 AutoNumber/主键/关系/索引/Note 属性；Linux x86_64 `ci.sh` 76/76 通过；GitHub Actions run 46327500946 的 linux-x86_64/linux-arm64/sanitizers/perf 全部成功；ace_reject_v2007 与 ace_props_reject_v2010 拒绝且文件不变。另：Jet4 V2000/V2003 `catalog_growth`（70 表）、`catalog_index_growth`（200 表）及 `catalog_reference_map_growth`（600 表；全局、MSysObjects、ParentIdName、Id map 转引用并回读）均通过；固定 JAR SHA-256 `9451d6f3…f95775` 两版均找到全部 600 表。ACE 系统目录页满已在 V2016/V2019 本机与固定 JAR 600 张表验证；ACE V2016/V2019 新库创建经 ace_create 与固定 JAR 读回；超出 17 个 map 引用槽的超大库仍待验收。计划内未开放：非可复现排序规则的属性保存、ACE 复杂列结构变更 | W06 |
-| AC-12 | 复杂值附件、多值和版本历史的写入操作 | ComplexValueInfo / api、write | 未实现 | 未运行 · 写入 | W07 |
+| AC-12 | 复杂值附件、多值和版本历史的写入操作 | `Table::add_complex_value` / api、write | 部分实现（多值写入） | 通过 · C complex_write（同一父行两次追加、重开读回）；J 固定 5.2.0 读回 fk=1 count=2（c1、c2）；附件/版本历史/更新删除未做 | W07 |
 | AC-13 | OleBlob 包装、流式读取及资源生命周期 | OleStream / Table::ole_stream 只读取流（seek/read/read_range） | 已完成 | 通过 · C attachment_value（解码）、ole_stream（9000 字节跨页 OLE 的顺序读、定位读、尾部截断与非 OLE 列拒绝） | W09 |
 
 ## 保存查询、导入导出与扩展点
@@ -108,4 +108,4 @@ Jackcess 标签 `jackcess-5.2.0`，源码提交 `6159c680933625ffa952334b5e0e6b2
 | ID | 交付与边界 | REA 接口与位置 | 实现 | 验证与证据 | 工作包 |
 |---|---|---|---|---|---|
 | PG-01 | 读取 SHAPE、属性、OBJECTID/SRS 并组装图层 | `rea_jackcess::pgeo::Dataset`、`LayerReader` / `adapters/pgeo` | 部分实现 | 通过 · C `pgeo_layer_reader`（合成目录、坏引用、NULL/空 BLOB、缺失 SRS）、`pgeo_sample_read`（固定样本 17 图层/30 要素，完整逐层元数据/属性定义及逐行适配器输出对照核心目录/表）、`compare_pgeo_layer_dump.py`（固定 JAR 按图层/OBJECTID 对照属性定义和值及 SHAPE 长度/SHA-256）；GDAL 几何解码待验 | W13 |
-| PG-02 | 克隆既有样本、保留几何载荷与空间索引关系 | 计划中的 PGeo 适配层 | 未实现 | 未运行 · GDAL/ArcGIS 回读 | W13 |
+| PG-02 | 克隆既有样本、保留几何载荷与空间索引关系 | `pgeo::Dataset::clone_to` / adapters/pgeo | 部分实现（字节克隆） | 通过 · C pgeo_clone（真实样本 test_mdb.mdb 克隆后 47 层完整可读）；GDAL/ArcGIS 回读验收待外部环境 | W13 |
