@@ -375,6 +375,16 @@ public:
     // Builds an index over the current rows of a writable local Jet4 table.
     void add_index(const IndexBuilder& index);
 
+    // Adds one item to a cell of a multi-value complex column on a writable local Jet4/ACE table,
+    // matching Jackcess ComplexValueForeignKey.addMultiValue: the parent row's complex column gets a
+    // foreign key (existing or newly assigned) and a flat-table row carries the item. `value` is the
+    // scalar list entry (a supported scalar Value). Throws unsupported_operation for a non-complex
+    // column, an unresolved or non-multi-value column, or a read-only/foreign-key-rejected write.
+    // @param column_name complex column (case-insensitive).
+    // @param parent_row_id the row whose cell grows.
+    // @param value the item's scalar value.
+    void add_complex_value(std::string_view column_name, RowId parent_row_id, const Value& value);
+
     // Appends one column to a writable local Jet4/ACE table definition, matching Jackcess
     // TableUpdater.addColumn: the column definition and name are added and the table header counts
     // are bumped. Existing rows are not rewritten, so the new column reads as NULL in them.

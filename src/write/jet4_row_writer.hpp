@@ -65,6 +65,13 @@ void update_jet4_row(Jet4WriteContext& context,
                      RowId row_id,
                      const std::vector<Value>& values);
 
+// Adds one multi-value item to a parent row's complex column: assigns or reuses the column's
+// foreign key, appends a flat-table row [fk, pk, value], and writes the key onto the parent row.
+// Currently limited to resolved multi-value columns on writable local Jet4/ACE tables.
+void add_jet4_complex_value(Jet4WriteContext& context, std::size_t table_index,
+                            const std::string& column_name, RowId parent_row_id,
+                            const Value& value);
+
 TableDefinition add_jet4_index(Jet4WriteContext& context, std::size_t table_index, const IndexBuilder& index);
 
 // Adds one column to an existing local Jet4/ACE table, mirroring Jackcess TableUpdater.addColumn:

@@ -176,6 +176,19 @@ foreach(create_table_format v2000 v2003)
         COMMAND rea_jackcess_create_table_tests ${create_table_format})
 endforeach()
 
+# Literal default values are evaluated on insert: text `&` concatenation and numeric literals.
+add_executable(rea_jackcess_default_value_tests default_value_test.cpp)
+target_link_libraries(rea_jackcess_default_value_tests PRIVATE rea_jackcess::core)
+add_test(NAME default_value COMMAND rea_jackcess_default_value_tests)
+
+# Table::add_complex_value appends a multi-value item to an ACE complex column's flat table.
+add_executable(rea_jackcess_complex_write_tests complex_write_test.cpp)
+target_link_libraries(rea_jackcess_complex_write_tests PRIVATE rea_jackcess::core)
+add_test(NAME complex_write
+    COMMAND rea_jackcess_complex_write_tests
+            "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/complex-data-v2007.accdb")
+set_tests_properties(complex_write PROPERTIES SKIP_RETURN_CODE 77)
+
 # Database::create seeds ACE V2016/V2019 files from the pinned templates and creates tables.
 add_executable(rea_jackcess_ace_create_tests ace_create_test.cpp)
 target_link_libraries(rea_jackcess_ace_create_tests PRIVATE rea_jackcess::core)
@@ -308,6 +321,12 @@ if(EXISTS "${REA_JACKCESS_PGEO_SAMPLE}")
     target_include_directories(rea_jackcess_real_sample_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
     add_test(NAME real_sample
         COMMAND rea_jackcess_real_sample_tests "${REA_JACKCESS_PGEO_SAMPLE}")
+    # Cloning the real PGeo sample: the copy must reproduce the full layer list.
+    add_executable(rea_jackcess_pgeo_clone_tests pgeo_clone_test.cpp)
+    target_link_libraries(rea_jackcess_pgeo_clone_tests PRIVATE rea_jackcess::pgeo)
+    target_include_directories(rea_jackcess_pgeo_clone_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+    add_test(NAME pgeo_clone
+        COMMAND rea_jackcess_pgeo_clone_tests "${REA_JACKCESS_PGEO_SAMPLE}")
 endif()
 
 # Local-only Access-generated copies of the PGeo sample. They are gitignored, so a clean checkout
