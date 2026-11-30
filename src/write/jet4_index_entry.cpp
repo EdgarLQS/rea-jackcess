@@ -814,6 +814,7 @@ struct TreeWriter {
 
         if (!parent.entries.empty()) {
             refresh_path_max(parent_tree);
+            rebalance_node_at(parent_tree);
             return;
         }
         detach_empty_page(parent_tree);
@@ -901,7 +902,148 @@ struct TreeWriter {
             target_path.indices.back() = index - 1;
             refresh_path_max(target_path);
         }
+        rebalance_node_at(parent_path(path));
         return true;
+    }
+
+    // Merges a low-occupancy node with an adjacent sibling under the same parent. The entry
+    // separators are subtree maxima, so the merged node keeps both ordered child ranges and the
+    // parent entry for the removed sibling is discarded.
+    bool merge_underfull_node(TreePath& path) {
+        if (path.pages.size() < 2) {
+            return false;
+        }
+        const std::uint64_t node_page_number = path.pages.back();
+        const ParsedPage& node = page(node_page_number);
+        if (node.leaf || node.entries.empty()) {
+            return false;
+        }
+        const std::uint64_t capacity = entry_capacity(file.format().page_size);
+        const std::uint64_t used = stored_entries_size(
+            node, 0, node.entries.size(), entries_size(node.entries, false));
+        if (used * 2 > capacity) {
+            return false;
+        }
+
+        const std::size_t parent_level = path.pages.size() - 2;
+        const std::uint64_t parent_page_number = path.pages[parent_level];
+        const ParsedPage& parent = page(parent_page_number);
+        const std::size_t index = path.indices[parent_level];
+        if (index >= parent.entries.size() ||
+            parent.entries[index].child_page_number != node_page_number) {
+            invalid(file, "Index parent entry does not reference the underfull node", parent_page_number);
+        }
+        if (parent.entries.size() < 2) {
+            return false;
+        }
+
+        const auto try_merge = [&](std::size_t sibling_index, bool merge_right) {
+            const std::uint64_t sibling_number = parent.entries[sibling_index].child_page_number;
+            const ParsedPage& sibling = page(sibling_number);
+            if (sibling.leaf || sibling.level != node.level || sibling.entries.empty()) {
+                invalid(file, "Index sibling of an underfull node has an incompatible level",
+                        sibling_number);
+            }
+
+            const std::uint64_t target_number = merge_right ? node_page_number : sibling_number;
+            const std::uint64_t source_number = merge_right ? sibling_number : node_page_number;
+            const ParsedPage& target_before = page(target_number);
+            const ParsedPage& source_before = page(source_number);
+            std::vector<Jet4IndexEntry> combined = target_before.entries;
+            combined.insert(combined.end(), source_before.entries.begin(), source_before.entries.end());
+            ParsedPage probe;
+            probe.leaf = false;
+            probe.level = target_before.level;
+            probe.entries = combined;
+            if (!entries_fit(probe, file.format().page_size)) {
+                return false;
+            }
+
+            ParsedPage& target = touch(target_number);
+            target.entries = std::move(combined);
+            target.child_tail_page_number = 0;
+
+            const std::size_t erased_index = merge_right ? sibling_index : index;
+            ParsedPage& updated_parent = touch(parent_page_number);
+            if (erased_index >= updated_parent.entries.size() ||
+                updated_parent.entries[erased_index].child_page_number != source_number) {
+                invalid(file, "Index parent entry does not reference the merged node",
+                        parent_page_number);
+            }
+            updated_parent.entries.erase(updated_parent.entries.begin() +
+                                         static_cast<std::ptrdiff_t>(erased_index));
+            modified_pages.erase(source_number);
+            if (std::find(freed_pages.begin(), freed_pages.end(), source_number) == freed_pages.end()) {
+                freed_pages.push_back(source_number);
+            }
+
+            if (!merge_right) {
+                path.pages.back() = target_number;
+                path.indices.back() = sibling_index;
+            }
+            refresh_path_max(path);
+            return true;
+        };
+
+        if (index + 1 < parent.entries.size() && try_merge(index + 1, true)) {
+            return true;
+        }
+        return index > 0 && try_merge(index - 1, false);
+    }
+
+    // Repairs the current node, then walks toward the root. A single child cannot be merged at
+    // this level, but its parent may itself merge with a sibling at the next level.
+    void rebalance_node_at(TreePath path) {
+        if (path.pages.empty()) {
+            return;
+        }
+        if (path.pages.back() != root_page_number) {
+            while (merge_underfull_node(path)) {
+            }
+            rebalance_node_at(parent_path(path));
+            return;
+        }
+        collapse_root();
+    }
+
+    // The table definition keeps a fixed root page number. Promote its only child into that page
+    // until the root has multiple children or is a leaf again; released child pages are returned
+    // to the caller for Usage Map and global page-map updates.
+    void collapse_root() {
+        while (true) {
+            const ParsedPage& root = page(root_page_number);
+            if (root.leaf || root.entries.size() != 1) {
+                return;
+            }
+            const std::uint64_t child_page_number = root.entries.front().child_page_number;
+            if (child_page_number == 0 || child_page_number == root_page_number) {
+                invalid(file, "Index root has an invalid sole child", root_page_number);
+            }
+            ParsedPage promoted = page(child_page_number);
+            if (promoted.level + 1 != root.level) {
+                invalid(file, "Index root child has an inconsistent level", child_page_number);
+            }
+            promoted.page_number = root_page_number;
+            if (promoted.leaf) {
+                if (promoted.previous_page_number != 0) {
+                    touch(promoted.previous_page_number).next_page_number =
+                        static_cast<std::uint32_t>(root_page_number);
+                }
+                if (promoted.next_page_number != 0) {
+                    touch(promoted.next_page_number).previous_page_number =
+                        static_cast<std::uint32_t>(root_page_number);
+                }
+            } else {
+                promoted.previous_page_number = 0;
+                promoted.next_page_number = 0;
+            }
+            touch(root_page_number) = std::move(promoted);
+            modified_pages.erase(child_page_number);
+            modified_pages.insert(root_page_number);
+            if (std::find(freed_pages.begin(), freed_pages.end(), child_page_number) == freed_pages.end()) {
+                freed_pages.push_back(child_page_number);
+            }
+        }
     }
 
     void remove(const Jet4IndexEntry& entry) {
@@ -952,6 +1094,9 @@ struct TreeWriter {
                 return;
             }
             refresh_path_max(path);
+            if (path.pages.size() > 1) {
+                rebalance_node_at(parent_path(path));
+            }
             return;
         }
         detach_empty_page(path);

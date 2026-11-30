@@ -34,8 +34,8 @@ struct Jet4IndexApplyResult {
     std::vector<Jet4IndexPageWrite> pages;
     // Subset of pages that must be appended at the end of the file, in ascending order.
     std::vector<std::uint64_t> appended_pages;
-    // Pages that left the tree because their leaf was merged away; the caller must release them
-    // in the index usage map and in the global page map.
+    // Pages that left the tree through leaf or node merging and root collapse; the caller must
+    // release them in the index usage map and in the global page map.
     std::vector<std::uint64_t> freed_pages;
     // Change of the Jet4 distinct-key count: +1 for a new key, -1 when the last entry with a
     // key disappears, 0 otherwise.
@@ -74,9 +74,11 @@ std::vector<std::uint8_t> encode_jet4_index_key(const ColumnDefinition& column,
 // consistent view of the pages so that several keys can be applied in one operation. A full
 // leaf is split into two leaf pages and the root leaf is first nested under a new node page;
 // full nodes split recursively and a full root raises the tree level. A leaf emptied by removals
-// is unlinked from the leaf chain and dropped from its parent, and its page is returned in
-// freed_pages. Nodes that keep a child tail and compressed page prefixes are rejected instead
-// of written. When `unique` is set, an insertion with a key that already exists is rejected.
+// is unlinked from the leaf chain and dropped from its parent. Low-occupancy nodes merge with
+// siblings, and a root with one child collapses while retaining its page number; released pages
+// are returned in freed_pages. Nodes that keep a child tail and compressed page prefixes are
+// rejected instead of written. When `unique` is set, an insertion with a key that already exists
+// is rejected.
 //
 // first_new_page_number must be the page number the caller will append next, and every
 // allocated page is appended in the returned order. With allow_split false a full leaf is

@@ -50,7 +50,7 @@ Jackcess 标签 `jackcess-5.2.0`，源码提交 `6159c680933625ffa952334b5e0e6b2
 | IX-03 | 两版单列 TEXT/MEMO 六种已覆盖排序描述符，含截断及升降序 | IndexBuilder、Table::rows_by_index / index、write | 已完成 | 通过 · C database_create（排序与 MEMO）、jet4_index_read（255 单元截断的 MEMO 索引正/反序）；J「MEMO 列索引」 | W02 |
 | IX-04 | 两版复合 TEXT/MEMO 键的一致排序、前缀、唯一约束与特殊空值 | Table::rows_by_index_prefix、add_index / index | 已完成（读取侧） | 通过 · C jet4_index_read_v2000/v2003（复合 TEXT 与 (TEXT, MEMO) 排序、前缀、区间、精确查找、截断、NULL 键位置、unique 标志与条目数）；生成器探测固定 JAR 拒绝重复键，写入侧强制不在只读范围 | W02 |
 | IX-05 | 两版清空叶页时维护叶链及回收页 | Table::delete_row / write | 已完成 | 通过 · C index_merge_v2000/v2003 | W02 |
-| IX-06 | 删除跨多级节点后的可达性、节点页合并与空间回收 | Table::delete_row / write，仅叶页回收 | 部分实现 | 未运行 · 节点合并 | W02 |
+| IX-06 | 删除跨多级节点后的可达性、节点页合并与空间回收 | Table::delete_row / write | 已完成 | 通过 · C `index_merge_v2000/v2003`（2400 行长键、多级根收缩、索引与全局页图回收、重开）；J `JackcessIndexNodeMergeCheck`（固定 5.2.0 JAR，V2000/V2003） | W02 |
 | IX-07 | 既有索引异常策略及切换选项 | 索引拒绝规则已有；writeBrokenIndex 选项待补 | 部分实现 | 未运行 · 策略对照 | W10 |
 
 ## 属性与表达式、关系与链接

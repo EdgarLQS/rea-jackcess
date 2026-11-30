@@ -1821,8 +1821,8 @@ void maintain_index_key_change(const PageFile& file,
         }
         updates.count_deltas[physical_index] += applied.distinct_key_delta;
         if (!applied.freed_pages.empty()) {
-            // The merged-away leaf leaves the index owned-page map and becomes free again in the
-            // global map, so later allocations (by us or by Access) can reuse it.
+            // Pages removed by leaf/node merging or root collapse leave the index owned-page map
+            // and become free again globally, so later allocations can reuse them.
             const std::set<std::uint64_t> freed(applied.freed_pages.begin(),
                                                 applied.freed_pages.end());
             update_usage_map_row(file,
