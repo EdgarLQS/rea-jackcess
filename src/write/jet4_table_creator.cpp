@@ -10,6 +10,7 @@
 #include "../catalog/system_catalog.hpp"
 #include "../catalog/table_definition.hpp"
 #include "../catalog/usage_map.hpp"
+#include "../page/data_page.hpp"
 #include "../page/page_file.hpp"
 #include "../page/page_types.hpp"
 #include "../page/page_writer.hpp"
@@ -35,6 +36,7 @@ namespace {
 constexpr std::uint64_t table_definition_header_size = 63;
 constexpr std::uint64_t column_definition_size = 25;
 constexpr std::uint64_t table_definition_trailer_size = 2;
+constexpr std::uint64_t data_page_table_definition_offset = 4;
 constexpr std::uint64_t data_page_row_count_offset = 12;
 constexpr std::uint64_t data_page_row_directory_offset = 14;
 constexpr std::uint64_t index_table_definition_offset = 4;
@@ -892,15 +894,21 @@ std::vector<std::uint8_t> build_usage_map_page(const std::filesystem::path& path
     return page;
 }
 
-std::vector<std::uint8_t> append_system_catalog_row(const std::filesystem::path& path,
+struct AppendedSystemCatalogRow {
+    std::uint64_t page_number;
+    std::uint8_t row_number;
+    std::vector<std::uint8_t> page;
+    bool new_page;
+};
+
+AppendedSystemCatalogRow append_system_catalog_row(const std::filesystem::path& path,
                                                    const PageFile& file,
                                                    const TableDefinition& system_definition,
                                                    const std::vector<SystemCatalogObject>& objects,
                                                    std::int32_t object_id,
                                                    std::int32_t parent_id,
                                                    std::string_view table_name,
-                                                   std::uint32_t& row_page_number,
-                                                   std::uint8_t& row_number) {
+                                                   std::uint64_t new_page_number) {
     const auto owner = read_database_owner(file, system_definition, objects);
     const auto timestamp = database_timestamp_bytes();
     const auto row = build_system_catalog_row(path,
@@ -921,7 +929,8 @@ std::vector<std::uint8_t> append_system_catalog_row(const std::filesystem::path&
         if (count >= 255) {
             continue;
         }
-        const std::uint64_t directory_end = data_page_row_directory_offset + static_cast<std::uint64_t>(count + 1) * 2;
+        const std::uint64_t directory_end =
+            data_page_row_directory_offset + static_cast<std::uint64_t>(count + 1) * 2;
         const std::uint16_t last_row_start = count == 0
                                                  ? static_cast<std::uint16_t>(page.size())
                                                  : static_cast<std::uint16_t>(read_u16(
@@ -940,12 +949,53 @@ std::vector<std::uint8_t> append_system_catalog_row(const std::filesystem::path&
                   start_offset);
         write_u16(updated, data_page_row_count_offset, static_cast<std::uint16_t>(count + 1));
         write_u16(updated, 2, static_cast<std::uint16_t>(start_offset - directory_end));
-        row_page_number = static_cast<std::uint32_t>(page_number);
-        row_number = static_cast<std::uint8_t>(count);
-        return updated;
+        return {page_number, static_cast<std::uint8_t>(count), std::move(updated), false};
     }
 
-    unsupported_operation(path, "MSysObjects has no data page with room for another row; page allocation is pending");
+    if (new_page_number >= 0x1000000 || row.size() + data_page_row_directory_offset + 2 > file.format().page_size) {
+        unsupported_operation(path, "MSysObjects catalog row cannot fit on a new Jet4 data page");
+    }
+    std::vector<std::uint8_t> new_page(file.format().page_size, 0);
+    new_page[0] = static_cast<std::uint8_t>(PageType::data);
+    new_page[1] = 0x01;
+    write_u32(new_page, data_page_table_definition_offset, 2);
+    write_u16(new_page, data_page_row_count_offset, 0);
+    const auto row_start = static_cast<std::uint16_t>(new_page.size() - row.size());
+    std::copy(row.begin(), row.end(), new_page.begin() + row_start);
+    write_u16(new_page, data_page_row_directory_offset, row_start);
+    write_u16(new_page, data_page_row_count_offset, 1);
+    write_u16(new_page, 2, static_cast<std::uint16_t>(row_start - data_page_row_directory_offset - 2));
+    return {new_page_number, 0, std::move(new_page), true};
+}
+
+std::vector<std::uint8_t> add_system_owned_page_to_inline_map(
+    const std::filesystem::path& path,
+    const PageFile& file,
+    const UsageMapReference& reference,
+    std::uint64_t page_number) {
+    auto page = file.read_page(reference.page_number);
+    const auto parsed = parse_data_page(file, reference.page_number, page);
+    if (reference.row_number >= parsed.rows.size()) {
+        corrupted_file(path, reference.page_number, "MSysObjects owned-page map row is outside its page");
+    }
+    const auto& declaration = parsed.rows[reference.row_number];
+    if (declaration.deleted || declaration.overflow || declaration.bytes.size() < 5 ||
+        declaration.bytes[0] != 0) {
+        unsupported_operation(path, "MSysObjects owned-page map must use an inline map for catalog growth");
+    }
+    const std::uint64_t first_page = read_u32(declaration.bytes, 1);
+    const std::uint64_t capacity = (declaration.bytes.size() - 5) * 8;
+    if (page_number < first_page || page_number - first_page >= capacity) {
+        unsupported_operation(path, "MSysObjects owned-page map does not cover the new catalog page");
+    }
+    const std::uint64_t bit = page_number - first_page;
+    auto& byte = page[declaration.start_offset + 5 + bit / 8];
+    const auto mask = static_cast<std::uint8_t>(1u << (bit % 8));
+    if ((byte & mask) != 0) {
+        corrupted_file(path, reference.page_number, "New MSysObjects catalog page is already owned");
+    }
+    byte |= mask;
+    return page;
 }
 
 struct NamedIndex {
@@ -981,6 +1031,7 @@ void create_jet4_table(const std::filesystem::path& path,
     std::vector<std::vector<std::uint8_t>> table_definition_pages;
     std::vector<std::uint8_t> usage_map_page;
     std::vector<std::uint32_t> index_root_pages;
+    std::optional<std::pair<std::uint64_t, std::vector<std::uint8_t>>> appended_system_catalog_page;
     std::uint64_t expected_page_count = 0;
     std::uint64_t table_definition_page_number = 0;
     std::uint64_t usage_map_page_number = 0;
@@ -1027,18 +1078,28 @@ void create_jet4_table(const std::filesystem::path& path,
             unsupported_operation(path, "Jet4 table definition page cannot be represented as an object ID");
         }
 
-        std::uint32_t catalog_row_page_number = 0;
-        std::uint8_t catalog_row_number = 0;
-        auto catalog_data_page = append_system_catalog_row(path,
-                                                           file,
-                                                           system_definition,
-                                                           objects,
-                                                           static_cast<std::int32_t>(table_definition_page_number),
-                                                           *parent->id,
-                                                           table.name(),
-                                                           catalog_row_page_number,
-                                                           catalog_row_number);
-        page_updates.emplace_back(catalog_row_page_number, std::move(catalog_data_page));
+        auto catalog_row = append_system_catalog_row(
+            path,
+            file,
+            system_definition,
+            objects,
+            static_cast<std::int32_t>(table_definition_page_number),
+            *parent->id,
+            table.name(),
+            expected_page_count + new_page_count);
+        const auto catalog_row_page_number = static_cast<std::uint32_t>(catalog_row.page_number);
+        const auto catalog_row_number = catalog_row.row_number;
+        if (catalog_row.new_page) {
+            page_updates.emplace_back(
+                system_definition.owned_pages.page_number,
+                add_system_owned_page_to_inline_map(path,
+                                                    file,
+                                                    system_definition.owned_pages,
+                                                    catalog_row.page_number));
+            appended_system_catalog_page.emplace(catalog_row.page_number, std::move(catalog_row.page));
+        } else {
+            page_updates.emplace_back(catalog_row.page_number, std::move(catalog_row.page));
+        }
 
         auto updated_system_definition = file.read_page(2);
         if (system_definition.row_count == std::numeric_limits<std::uint32_t>::max()) {
@@ -1109,6 +1170,9 @@ void create_jet4_table(const std::filesystem::path& path,
             allocated_pages.push_back(page);
         }
         allocated_pages.insert(allocated_pages.end(), index_root_pages.begin(), index_root_pages.end());
+        if (appended_system_catalog_page) {
+            allocated_pages.push_back(appended_system_catalog_page->first);
+        }
         global_bitmap_pages = mark_global_pages_allocated(file, global_updates, allocated_pages);
     }
 
@@ -1139,6 +1203,13 @@ void create_jet4_table(const std::filesystem::path& path,
                                 "Jet4 index root pages were appended at unexpected page numbers",
                                 path);
         }
+    }
+    if (appended_system_catalog_page &&
+        writer.append_page(appended_system_catalog_page->second) != appended_system_catalog_page->first) {
+        throw DatabaseError(DatabaseErrorCode::io_error,
+                            "MSysObjects data page was appended at an unexpected page number",
+                            path,
+                            appended_system_catalog_page->first);
     }
     append_usage_bitmap_pages(writer, global_updates, global_bitmap_pages);
     for (const auto& update : global_updates) {
