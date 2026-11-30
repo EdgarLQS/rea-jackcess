@@ -36,6 +36,8 @@ foreach(catalog_format v2000 v2003)
         COMMAND rea_jackcess_catalog_growth_tests ${catalog_format})
     add_test(NAME catalog_index_growth_${catalog_format}
         COMMAND rea_jackcess_catalog_growth_tests ${catalog_format} 200)
+    add_test(NAME catalog_reference_map_growth_${catalog_format}
+        COMMAND rea_jackcess_catalog_growth_tests ${catalog_format} 600)
 endforeach()
 
 add_executable(rea_jackcess_catalog_tests catalog_test.cpp)

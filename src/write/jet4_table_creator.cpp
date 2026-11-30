@@ -851,11 +851,13 @@ AppendedSystemCatalogRow append_system_catalog_row(const std::filesystem::path& 
     return {new_page_number, 0, std::move(new_page), true};
 }
 
-void add_system_owned_page_to_inline_map(
+void add_system_owned_page(
     const std::filesystem::path& path,
     const PageFile& file,
     const UsageMapReference& reference,
     std::map<std::uint64_t, std::vector<std::uint8_t>>& page_updates,
+    std::vector<std::pair<std::uint64_t, std::vector<std::uint8_t>>>& appended_system_pages,
+    std::uint64_t& next_new_page_number,
     std::uint64_t page_number) {
     auto [update, inserted] = page_updates.try_emplace(reference.page_number);
     if (inserted) {
@@ -868,21 +870,103 @@ void add_system_owned_page_to_inline_map(
     }
     const auto& declaration = parsed.rows[reference.row_number];
     if (declaration.deleted || declaration.overflow || declaration.bytes.size() < 5 ||
-        declaration.bytes[0] != 0) {
-        unsupported_operation(path, "MSysObjects owned-page map must use an inline map for catalog growth");
+        (declaration.bytes[0] != 0 && declaration.bytes[0] != 1)) {
+        unsupported_operation(path, "MSysObjects owned-page map has an unsupported representation");
     }
-    const std::uint64_t first_page = read_u32(declaration.bytes, 1);
-    const std::uint64_t capacity = (declaration.bytes.size() - 5) * 8;
-    if (page_number < first_page || page_number - first_page >= capacity) {
-        unsupported_operation(path, "MSysObjects owned-page map does not cover the new catalog page");
+    auto bytes = declaration.bytes;
+    const std::uint64_t bitmap_offset = 4;
+    const std::uint64_t pages_per_bitmap = (file.format().page_size - bitmap_offset) * 8;
+    const std::uint64_t slots = (bytes.size() - 1) / 4;
+    const auto add_reference_bit = [&](std::uint64_t owned_page_number) {
+        const std::uint64_t slot = owned_page_number / pages_per_bitmap;
+        if (slot >= slots) {
+            unsupported_operation(path, "MSysObjects owned-page map has no reference slot for this page");
+        }
+        const std::uint64_t pointer = 1 + slot * 4;
+        std::uint32_t bitmap_page_number = read_u32(bytes, pointer);
+        if (bitmap_page_number == 0) {
+            if (next_new_page_number >= 0x1000000) {
+                unsupported_operation(path, "MSysObjects usage bitmap exceeds the three-byte page limit");
+            }
+            bitmap_page_number = static_cast<std::uint32_t>(next_new_page_number++);
+            write_u32(bytes, pointer, bitmap_page_number);
+            std::vector<std::uint8_t> bitmap(file.format().page_size, 0);
+            bitmap[0] = static_cast<std::uint8_t>(PageType::usage_map);
+            bitmap[1] = 1;
+            auto [bitmap_update, bitmap_inserted] =
+                page_updates.emplace(bitmap_page_number, std::move(bitmap));
+            if (!bitmap_inserted) {
+                corrupted_file(path, bitmap_page_number,
+                               "New MSysObjects usage bitmap page is already staged");
+            }
+            appended_system_pages.emplace_back(bitmap_page_number, bitmap_update->second);
+        }
+        if (bitmap_page_number >= file.page_count() && page_updates.find(bitmap_page_number) == page_updates.end()) {
+            corrupted_file(path, reference.page_number,
+                           "MSysObjects owned-page map references an unstaged bitmap outside the database");
+        }
+        auto [bitmap_update, bitmap_inserted] = page_updates.try_emplace(bitmap_page_number);
+        if (bitmap_inserted) {
+            bitmap_update->second = file.read_page(bitmap_page_number);
+        }
+        auto& bitmap = bitmap_update->second;
+        if (bitmap.size() != file.format().page_size ||
+            bitmap[0] != static_cast<std::uint8_t>(PageType::usage_map)) {
+            corrupted_file(path, bitmap_page_number,
+                           "MSysObjects owned-page bitmap has an invalid page type");
+        }
+        const std::uint64_t bit = owned_page_number % pages_per_bitmap;
+        auto& byte = bitmap[bitmap_offset + bit / 8];
+        const auto mask = static_cast<std::uint8_t>(1u << (bit % 8));
+        if ((byte & mask) != 0) {
+            corrupted_file(path, reference.page_number, "New MSysObjects page is already owned");
+        }
+        byte |= mask;
+        const auto appended_page = std::find_if(appended_system_pages.begin(),
+                                                appended_system_pages.end(),
+                                                [&](const auto& appended) {
+                                                    return appended.first == bitmap_page_number;
+                                                });
+        if (appended_page != appended_system_pages.end()) {
+            appended_page->second = bitmap;
+        }
+    };
+
+    if (bytes[0] == 0) {
+        if (bytes.size() < 5) {
+            corrupted_file(path, reference.page_number, "Inline MSysObjects owned-page map is truncated");
+        }
+        const std::uint64_t first_page = read_u32(bytes, 1);
+        const std::uint64_t capacity = (bytes.size() - 5) * 8;
+        if (page_number >= first_page && page_number - first_page < capacity) {
+            const std::uint64_t bit = page_number - first_page;
+            auto& byte = bytes[5 + bit / 8];
+            const auto mask = static_cast<std::uint8_t>(1u << (bit % 8));
+            if ((byte & mask) != 0) {
+                corrupted_file(path, reference.page_number, "New MSysObjects page is already owned");
+            }
+            byte |= mask;
+        } else {
+            std::set<std::uint64_t> owned_pages;
+            for (std::uint64_t byte_index = 0; byte_index < bytes.size() - 5; ++byte_index) {
+                for (std::uint8_t bit = 0; bit < 8; ++bit) {
+                    if ((bytes[5 + byte_index] & static_cast<std::uint8_t>(1u << bit)) != 0) {
+                        owned_pages.insert(first_page + byte_index * 8 + bit);
+                    }
+                }
+            }
+            owned_pages.insert(page_number);
+            std::fill(bytes.begin(), bytes.end(), 0);
+            bytes[0] = 1;
+            for (const auto owned_page_number : owned_pages) {
+                add_reference_bit(owned_page_number);
+            }
+        }
+    } else {
+        bytes[0] = 1;
+        add_reference_bit(page_number);
     }
-    const std::uint64_t bit = page_number - first_page;
-    auto& byte = page[declaration.start_offset + 5 + bit / 8];
-    const auto mask = static_cast<std::uint8_t>(1u << (bit % 8));
-    if ((byte & mask) != 0) {
-        corrupted_file(path, reference.page_number, "New MSysObjects catalog page is already owned");
-    }
-    byte |= mask;
+    std::copy(bytes.begin(), bytes.end(), page.begin() + declaration.start_offset);
 }
 
 struct NamedIndex {
@@ -915,7 +999,7 @@ void create_jet4_table(const std::filesystem::path& path,
     std::map<std::uint64_t, std::vector<std::uint8_t>> page_updates;
     GlobalUsagePageUpdates global_updates;
     std::vector<std::uint64_t> global_bitmap_pages;
-    std::vector<std::pair<std::uint64_t, std::vector<std::uint8_t>>> appended_system_index_pages;
+    std::vector<std::pair<std::uint64_t, std::vector<std::uint8_t>>> appended_system_pages;
     std::vector<std::vector<std::uint8_t>> table_definition_pages;
     std::vector<std::uint8_t> usage_map_page;
     std::vector<std::uint32_t> index_root_pages;
@@ -979,13 +1063,15 @@ void create_jet4_table(const std::filesystem::path& path,
         const auto catalog_row_page_number = static_cast<std::uint32_t>(catalog_row.page_number);
         const auto catalog_row_number = catalog_row.row_number;
         if (catalog_row.new_page) {
-            add_system_owned_page_to_inline_map(path,
-                                                file,
-                                                system_definition.owned_pages,
-                                                page_updates,
-                                                catalog_row.page_number);
             appended_system_catalog_page.emplace(catalog_row.page_number, std::move(catalog_row.page));
             next_new_system_page_number = catalog_row.page_number + 1;
+            add_system_owned_page(path,
+                                  file,
+                                  system_definition.owned_pages,
+                                  page_updates,
+                                  appended_system_pages,
+                                  next_new_system_page_number,
+                                  catalog_row.page_number);
         } else {
             page_updates.insert_or_assign(catalog_row.page_number, std::move(catalog_row.page));
             next_new_system_page_number = expected_page_count + new_page_count;
@@ -1051,13 +1137,17 @@ void create_jet4_table(const std::filesystem::path& path,
                     corrupted_file(path, page_number,
                                    "MSysObjects system index allocation has no page image");
                 }
-                add_system_owned_page_to_inline_map(path,
-                                                    file,
-                                                    physical.owned_pages,
-                                                    page_updates,
-                                                    page_number);
-                appended_system_index_pages.emplace_back(page_number, image->bytes);
+                appended_system_pages.emplace_back(page_number, image->bytes);
                 ++next_new_system_page_number;
+            }
+            for (const auto page_number : applied.appended_pages) {
+                add_system_owned_page(path,
+                                      file,
+                                      physical.owned_pages,
+                                      page_updates,
+                                      appended_system_pages,
+                                      next_new_system_page_number,
+                                      page_number);
             }
             return applied.distinct_key_delta;
         };
@@ -1109,8 +1199,8 @@ void create_jet4_table(const std::filesystem::path& path,
         if (appended_system_catalog_page) {
             allocated_pages.push_back(appended_system_catalog_page->first);
         }
-        for (const auto& system_index_page : appended_system_index_pages) {
-            allocated_pages.push_back(system_index_page.first);
+        for (const auto& system_page : appended_system_pages) {
+            allocated_pages.push_back(system_page.first);
         }
         global_bitmap_pages = mark_global_pages_allocated(file, global_updates, allocated_pages);
     }
@@ -1150,12 +1240,12 @@ void create_jet4_table(const std::filesystem::path& path,
                             path,
                             appended_system_catalog_page->first);
     }
-    for (const auto& system_index_page : appended_system_index_pages) {
-        if (writer.append_page(system_index_page.second) != system_index_page.first) {
+    for (const auto& system_page : appended_system_pages) {
+        if (writer.append_page(system_page.second) != system_page.first) {
             throw DatabaseError(DatabaseErrorCode::io_error,
-                                "MSysObjects index page was appended at an unexpected page number",
+                                "MSysObjects auxiliary page was appended at an unexpected page number",
                                 path,
-                                system_index_page.first);
+                                system_page.first);
         }
     }
     append_usage_bitmap_pages(writer, global_updates, global_bitmap_pages);

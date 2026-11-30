@@ -84,6 +84,17 @@ bool global_page_is_allocated(const std::filesystem::path& path, std::uint64_t p
     return (map_page[4 + bit / 8] & (1u << (bit % 8))) == 0;
 }
 
+std::uint8_t usage_map_type(const rea_jackcess::detail::PageFile& file,
+                            const rea_jackcess::detail::UsageMapReference& reference) {
+    const auto page = file.read_page(reference.page_number);
+    const auto parsed = rea_jackcess::detail::parse_data_page(file, reference.page_number, page);
+    check(reference.row_number < parsed.rows.size() && !parsed.rows[reference.row_number].deleted &&
+              !parsed.rows[reference.row_number].overflow &&
+              !parsed.rows[reference.row_number].bytes.empty(),
+          "a usage map declaration row is invalid");
+    return parsed.rows[reference.row_number].bytes.front();
+}
+
 void test_catalog_page_growth(DatabaseFormat format,
                               const std::filesystem::path& path,
                               int added_tables) {
@@ -143,34 +154,56 @@ void test_catalog_page_growth(DatabaseFormat format,
     check(live_catalog_rows == system_table->definition.row_count,
           "MSysObjects row count differs from its owned data pages");
 
-    if (added_tables >= 200) {
-        const auto parent_name = std::find_if(system_table->definition.indexes.begin(),
-                                               system_table->definition.indexes.end(),
-                                               [](const auto& index) {
-                                                   return index.name == "ParentIdName";
-                                               });
-        check(parent_name != system_table->definition.indexes.end() &&
-                  parent_name->index_data_number < system_table->definition.physical_indexes.size(),
-              "MSysObjects has no usable ParentIdName physical index");
+    if (added_tables >= 400) {
+        check(usage_map_type(file, {0, 1}) == 1,
+              "the global usage map did not promote to reference bitmaps");
+        check(usage_map_type(file, system_table->definition.owned_pages) == 1,
+              "MSysObjects owned-page map did not promote to reference bitmaps");
+    }
+
+    const auto validate_system_index = [&](const char* name,
+                                           bool expect_split,
+                                           bool expect_reference_map) {
+        const auto named = std::find_if(system_table->definition.indexes.begin(),
+                                        system_table->definition.indexes.end(),
+                                        [&](const auto& index) { return index.name == name; });
+        check(named != system_table->definition.indexes.end() &&
+                  named->index_data_number < system_table->definition.physical_indexes.size(),
+              "MSysObjects has no usable requested physical index");
         const auto& physical =
-            system_table->definition.physical_indexes[parent_name->index_data_number];
+            system_table->definition.physical_indexes[named->index_data_number];
         const auto root = file.read_page(physical.root_page_number);
-        check(root[26] > 0 &&
-                  root[0] == static_cast<std::uint8_t>(rea_jackcess::detail::PageType::index_node),
-              "creating 200 tables did not split the ParentIdName root into a B-tree node");
+        if (expect_split) {
+            check(root[26] > 0 &&
+                      root[0] == static_cast<std::uint8_t>(rea_jackcess::detail::PageType::index_node),
+                  "catalog growth did not split a system index root into a B-tree node");
+        }
         const auto index_pages =
             rea_jackcess::detail::read_usage_map_pages(file, physical.owned_pages);
-        check(index_pages.size() > 1,
-              "the ParentIdName owned-page map does not include split index pages");
+        if (expect_split) {
+            check(index_pages.size() > 1,
+                  "the system index owned-page map does not include split index pages");
+        }
         for (const auto page_number : index_pages) {
             const auto page = file.read_page(page_number);
             check((page[0] == static_cast<std::uint8_t>(rea_jackcess::detail::PageType::index_leaf) ||
                    page[0] == static_cast<std::uint8_t>(rea_jackcess::detail::PageType::index_node)) &&
                       rea_jackcess::detail::read_u32(page, 4) == system_table->definition_page_number,
-                  "ParentIdName owns a page with the wrong type or table definition");
+                  "a system index owns a page with the wrong type or table definition");
             check(global_page_is_allocated(path, page_number),
-                  "a split ParentIdName page is free in the global usage map");
+                  "a system index page is free in the global usage map");
         }
+        if (expect_reference_map) {
+            check(usage_map_type(file, physical.owned_pages) == 1,
+                  "a system index owned-page map did not promote to reference bitmaps");
+        }
+    };
+
+    if (added_tables >= 200) {
+        validate_system_index("ParentIdName", true, added_tables >= 600);
+    }
+    if (added_tables >= 600) {
+        validate_system_index("Id", true, true);
     }
 }
 
@@ -212,6 +245,10 @@ int main(int argc, char** argv) {
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "catalog growth tests failed: " << error.what() << '\n';
+        if (const auto* database_error = dynamic_cast<const rea_jackcess::DatabaseError*>(&error);
+            database_error != nullptr && database_error->page_number()) {
+            std::cerr << "page: " << *database_error->page_number() << '\n';
+        }
         return 1;
     }
 }
