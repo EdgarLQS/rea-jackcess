@@ -3,8 +3,14 @@
 #include "property_map.hpp"
 #include "system_catalog.hpp"
 #include "../format/jet_format.hpp"
+#include "../index/index_cursor.hpp"
+#include "../value/text_codec.hpp"
 
+#include <algorithm>
+#include <optional>
+#include <string_view>
 #include <utility>
+#include <string>
 
 namespace rea_jackcess::detail {
 namespace {
@@ -22,6 +28,90 @@ void add_error(TableSchemaCatalog& catalog,
                const std::string& message,
                std::optional<std::uint64_t> page_number = std::nullopt) {
     catalog.errors.push_back({name, message, page_number});
+}
+
+// `entry` is the ascending (ParentId, Name) key of the catalog row as the index cursor returns it:
+// two 0x7F start flags, {ParentId, offset}, then the name's collation meta-text whose first byte is
+// 0x7F for a non-empty text or 0x00 for an empty one.
+std::optional<std::string_view> catalog_entry_text(const std::vector<std::uint8_t>& entry) {
+    constexpr std::size_t text_offset = 10;  // 2 start flags + ParentId + offset + text start flag
+    if (entry.size() < text_offset) {
+        return std::nullopt;
+    }
+    const bool printable = entry[text_offset - 1] == 0x7f;
+    std::string_view text(reinterpret_cast<const char*>(entry.data() + text_offset), entry.size() - text_offset);
+    if (!printable) {
+        const auto nul = text.find('\0');
+        text = nul == std::string_view::npos ? std::string_view{} : text.substr(0, nul);
+    }
+    return text;
+}
+
+// UTF-16 code-unit order over a UTF-8 text, matching Jackcess' String comparisons.
+int compare_utf8_units(std::string_view left, std::string_view right) {
+    std::u16string left_units;
+    std::u16string right_units;
+    try {
+        left_units = utf8_to_utf16(left, left.size(), "Catalog name exceeds its UTF-16 limit");
+        right_units = utf8_to_utf16(right, right.size(), "Catalog name exceeds its UTF-16 limit");
+    } catch (const std::invalid_argument&) {
+        return 0;
+    }
+    const auto result = left_units.compare(right_units);
+    return result < 0 ? -1 : result > 0 ? 1 : 0;
+}
+
+// Access lists an object only when the (ParentId, Name) index lookup returns a row that carries
+// exactly the requested name. Table enumeration searches the index from its start, so a name whose
+// sort key extends past its own end (a longer text) can pull a row listed under a different name;
+// that row is not this object. The scan stops at the first entry at or past the probe: a row whose
+// own key is not the probe (for example because its case folding or length differs) is not listed.
+// When the index is missing or carries no key for the object's name, there is no listing information
+// and the object is treated as listed, so only the enumeration result is affected by this probe,
+// never the readability of the table.
+bool listed_in_catalog_index(const PageFile& file,
+                             const TableDefinition& catalog,
+                             std::int32_t id,
+                             const std::string& name) {
+    if (name.empty() || catalog.physical_indexes.empty()) {
+        return true;
+    }
+    // The ascending (ParentId, Name) key: two 0x7F start flags, then the four-byte ParentId, the
+    // four-byte {text offset, common prefix} pair and the name's collation meta-text.
+    constexpr std::size_t parent_id_offset = 2;
+    constexpr std::size_t name_offset_offset = parent_id_offset + 4;
+    constexpr std::size_t text_offset = parent_id_offset + 8;
+    try {
+        IndexEntryCursor cursor(file, "MSysObjects", 2, catalog.physical_indexes.front().root_page_number,
+                                std::nullopt, std::nullopt, false);
+        for (auto entry = cursor.next_entry(); entry; entry = cursor.next_entry()) {
+            const auto& stored = entry->key;
+            if (stored.size() <= text_offset) {
+                continue;
+            }
+            const std::uint32_t stored_id = static_cast<std::uint32_t>(stored[parent_id_offset]) |
+                                            (static_cast<std::uint32_t>(stored[parent_id_offset + 1]) << 8U) |
+                                            (static_cast<std::uint32_t>(stored[parent_id_offset + 2]) << 16U) |
+                                            (static_cast<std::uint32_t>(stored[parent_id_offset + 3]) << 24U);
+
+            if (static_cast<std::int32_t>(stored_id) != id) {
+                continue;
+            }
+
+            // A non-zero offset means the stored text differs from the probe; only a zero offset
+            // makes the stored text start with the probe itself.
+            if (stored[name_offset_offset] != 0 || stored[name_offset_offset + 1] != 0) {
+                return false;
+            }
+            const auto text = catalog_entry_text(stored);
+            return text && compare_utf8_units(*text, name) == 0;
+        }
+    } catch (const DatabaseError&) {
+        return true;
+    }
+    // The object is opened from the catalog row that carries this name, so a missing index key is
+    // treated like a missing index.
+    return true;
 }
 
 }
@@ -120,11 +210,15 @@ TableSchemaCatalog read_table_schema_catalog(const PageFile& file) {
             }
             const bool is_hidden = object.flags &&
                                    (static_cast<std::uint32_t>(*object.flags) & hidden_object_flags) != 0;
+            const bool is_listed = object.parent_id.has_value()
+                                       ? listed_in_catalog_index(file, system_catalog, *object.id, name)
+                                       : true;
             result.tables.push_back({
                 name,
                 static_cast<std::uint64_t>(*object.id),
                 std::move(object_type),
                 is_user_table,
+                is_listed,
                 false,
                 is_hidden,
                 std::move(definition),

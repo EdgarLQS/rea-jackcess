@@ -123,40 +123,90 @@ public final class JackcessTableDump {
         output.append("]}");
     }
 
+    private static String octets(String text) {
+        StringBuilder builder = new StringBuilder();
+        builder.append('u').append(String.format("%d", text.length()));
+        builder.append('[');
+        for (char unit : text.toCharArray()) {
+            builder.append(String.format("%04x", (int) unit));
+        }
+        builder.append(']');
+        return builder.toString();
+    }
+
+    // Prints what the fixed Jackcess lists and returns: getTableNames() in iteration order, then the
+    // system table names, each as UTF-16 code units, so names that differ only in unpaired
+    // surrogates, BMP compatibility or case survive the comparison.
+    private static void dumpNames(Database db, StringBuilder output) throws Exception {
+        output.append("\"user\":[");
+        boolean first = true;
+        for (String name : db.getTableNames()) {
+            if (!first) {
+                output.append(',');
+            }
+            first = false;
+            output.append(octets(name));
+        }
+        output.append("],\"system\":[");
+        first = true;
+        for (String name : new TreeSet<>(db.getSystemTableNames())) {
+            if (!first) {
+                output.append(',');
+            }
+            first = false;
+            output.append(octets(name));
+        }
+        output.append(']');
+    }
+
     public static void main(String[] args) throws Exception {
-        if (args.length != 2 && args.length != 3) {
-            System.err.println("usage: JackcessTableDump <database> <output.json> [charset-name]");
+        if (args.length < 2 || args.length > 4) {
+            System.err.println("usage: JackcessTableDump <database> <output.json> [charset-name] [--name-grammar]");
             System.exit(2);
         }
-        StringBuilder output = new StringBuilder("{\"tables\":[");
+        boolean nameGrammar = false;
+        String charset = null;
+        for (int index = 2; index < args.length; index++) {
+            if (args[index].equals("--name-grammar")) {
+                nameGrammar = true;
+            } else {
+                charset = args[index];
+            }
+        }
+        StringBuilder output = new StringBuilder().append(nameGrammar ? "{\"names\":{" : "{\"tables\":[");
         boolean first = true;
-        try (Database db = args.length == 3
+        try (Database db = args.length > 2 && charset != null
                 // Mirrors a caller overriding the Jet3 legacy-text charset on the fixed Jackcess.
                 // The charset is supplied before the catalog is read so that table lookups use it.
                 ? new DatabaseBuilder(new File(args[0]))
-                      .withCharset(java.nio.charset.Charset.forName(args[2]))
+                      .withCharset(java.nio.charset.Charset.forName(charset))
                       .open()
                 : DatabaseBuilder.open(new File(args[0]))) {
-            for (String name : db.getTableNames()) {
-                if (!first) {
-                    output.append(',');
+            if (nameGrammar) {
+                dumpNames(db, output);
+            } else {
+                for (String name : db.getTableNames()) {
+                    if (!first) {
+                        output.append(',');
+                    }
+                    first = false;
+                    dumpTable(output, db.getTable(name), true);
                 }
-                first = false;
-                dumpTable(output, db.getTable(name), true);
-            }
-            for (String name : new TreeSet<>(db.getSystemTableNames())) {
-                // Temporary query tables carry a generated f_ prefix and are not part of the file.
-                if (name.startsWith("f_")) {
-                    continue;
+                for (String name : new TreeSet<>(db.getSystemTableNames())) {
+                    // Temporary query tables carry a generated f_ prefix and are not part of the file.
+                    if (name.startsWith("f_")) {
+                        continue;
+                    }
+                    if (!first) {
+                        output.append(',');
+                    }
+                    first = false;
+                    dumpTable(output, db.getSystemTable(name), false);
                 }
-                if (!first) {
-                    output.append(',');
-                }
-                first = false;
-                dumpTable(output, db.getSystemTable(name), false);
+                output.append(']');
             }
         }
-        output.append("]}");
+        output.append('}');
         Files.writeString(new File(args[1]).toPath(), output.toString(), StandardCharsets.UTF_8);
         System.out.println("Dumped " + args[0] + " to " + args[1]);
     }

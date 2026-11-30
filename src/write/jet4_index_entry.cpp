@@ -1249,6 +1249,24 @@ std::vector<std::uint8_t> truncate_jet4_index_key(std::vector<std::uint8_t> key)
     return key;
 }
 
+std::vector<std::uint8_t> encode_jet4_text_key(const Jet4TextSortOrder& sort_order,
+                                               std::string_view text,
+                                               bool descending) {
+    const auto units = utf8_to_utf16(text, text.size(), "Text index key exceeds its UTF-16 limit");
+    if (!jet4_text_sort_order_supported(sort_order)) {
+        throw std::invalid_argument("Unsupported Jet4 text sort order for an index key");
+    }
+    if (sort_order.lcid == 1033) {
+        if (sort_order.version == 1) {
+            return encode_jet4_general_key(units, descending);
+        }
+        if (sort_order.version == 0xff) {
+            return encode_jet4_general97_key(units, descending);
+        }
+    }
+    return encode_jet4_general_legacy_key(units, descending);
+}
+
 bool jet4_index_key_supported(const ColumnDefinition& column) noexcept {
     if (column.type != text_type && column.type != memo_type) {
         return jet4_index_key_type_supported(column.type);
@@ -1287,16 +1305,7 @@ std::vector<std::uint8_t> encode_jet4_index_key(const ColumnDefinition& column,
             throw std::invalid_argument("MEMO index key requires text");
         }
 
-        const auto units = utf8_to_utf16(text, text.size(), "Text index key exceeds its UTF-16 limit");
-        if (column.text_sort_order->lcid == 1033) {
-            if (column.text_sort_order->version == 1) {
-                return encode_jet4_general_key(units, descending);
-            }
-            if (column.text_sort_order->version == 0xff) {
-                return encode_jet4_general97_key(units, descending);
-            }
-        }
-        return encode_jet4_general_legacy_key(units, descending);
+        return encode_jet4_text_key(*column.text_sort_order, text, descending);
     }
 
     auto key = encode_jet4_index_key(column.type, value);

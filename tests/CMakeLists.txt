@@ -467,6 +467,17 @@ add_test(NAME perf_read_1gb
     COMMAND rea_jackcess_perf_read_tests 130000 4000)
 set_tests_properties(perf_read_1gb PROPERTIES DISABLED TRUE LABELS "large" TIMEOUT 900)
 
+# Object-name grammar fixtures written by the fixed JAR: orphan (Type=1, no catalog index) entries,
+# unpaired surrogates in F_ names, case-folded and compatibility-equal names.
+add_executable(rea_jackcess_name_grammar_tests name_grammar_test.cpp)
+target_link_libraries(rea_jackcess_name_grammar_tests PRIVATE rea_jackcess::core)
+add_test(NAME name_grammar
+    COMMAND rea_jackcess_name_grammar_tests
+        "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/orphan-tables/name-grammar-v2000.mdb"
+        "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/orphan-tables/name-grammar-v2003.mdb"
+        "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/orphan-tables/name-grammar-v2016.accdb")
+set_tests_properties(name_grammar PROPERTIES SKIP_RETURN_CODE 77)
+
 # MSysObjects hides objects with flag 0x08; the test flips it on a copy of a generated fixture.
 add_executable(rea_jackcess_hidden_table_tests hidden_table_test.cpp)
 target_link_libraries(rea_jackcess_hidden_table_tests PRIVATE rea_jackcess::core)

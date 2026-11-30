@@ -54,6 +54,7 @@ Jackcess 5.2.0 JAR 的全表对照；其余本地或下载样本均被 `.gitigno
 | `upstream-jetdb/bigIntTestV2016.accdb` | `dominion525/jetdb` `testdata/V2016/` | ACE2016（BigInt） | 376,832 | `dba5d460bd8143c13c0dfb62a9030a7dd0b042b379fdea9bf84e72cfd31230eb` |
 | `upstream-jackcess-v2/empty2016.accdb` | `spannm/jackcess` `src/main/resources/io/github/spannm/jackcess/` | ACE2016（空库） | 364,544 | `cde272fdb4b1cbf467ec58883f68b2f45ef0000cd440e85a09961dd17eea5c81` |
 | `upstream-jackcess-v2/empty2019.accdb` | 同上 | ACE2019（空库） | 434,176 | `c20059a6924fcfe3480e1999544d59c7a9bb0b2e64648764187b26d0d90abd35` |
+| `upstream-jetdb/formPropTest.accdb` | `dominion525/jetdb` `testdata/` | ACE2010（表属性，系统 `Name` 为日文排序规则） | 1,089,536 | `2f889885f6b2b578a6dfcbbd0954e8f3c2bc2425264dfbb244662c39e1542d4f` |
 | `upstream-jetdb/extDateTestV2019.accdb` | `dominion525/jetdb` `testdata/V2019/` | ACE2019（与仓内 `ext-date-v2019.accdb` 相同，均源自 `spannm/jackcess`） | 557,056 | `bb6d7af8e5275c1143b5f68447b2f96bd11e460fbec6856de7b3e339ccb53cf6` |
 | `upstream-jetdb/db2007-enc.accdb` | `dominion525/jetdb` `testdata/`（源自 jackcessencrypt） | ACE2010，Agile 加密，密码 `Test123` | 430,080 | `fa6cd4ed7639dee40ad288ff6c530356ea050bde36dbde5e4328fee6aa07f306` |
 | `upstream-jetdb/db2007-rc4cryptoapi.accdb` | 同上 | ACE2007，RC4 CryptoAPI | 434,176 | `174ba7ff6349d4f929adf555f5035c0722923776662f30a523f2933827d9558e` |

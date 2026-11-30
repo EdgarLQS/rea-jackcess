@@ -1383,6 +1383,11 @@ const std::string& Table::object_type() const {
     return state.database->schema.tables[state.schema_index].object_type;
 }
 
+bool Table::is_listed() const {
+    const auto& state = checked_state(state_);
+    return state.database->schema.tables[state.schema_index].is_listed;
+}
+
 bool Table::is_user_table() const {
     const auto& state = checked_state(state_);
     return state.database->schema.tables[state.schema_index].is_user_table;
@@ -2164,6 +2169,7 @@ Table Database::create_table(const TableBuilder& builder) {
         schema.definition_page_number = definition_page;
         schema.object_type = "Table";
         schema.is_user_table = true;
+        schema.is_listed = true;
         schema.is_linked = false;
         schema.is_hidden = false;
         schema.definition = std::move(definition);

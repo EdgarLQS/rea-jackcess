@@ -45,6 +45,16 @@ struct Jet4IndexApplyResult {
 // Single-column key support for both index directions, including the stored text sort order.
 // True when `sort_order` names a collation the writer can encode keys for.
 bool jet4_text_sort_order_supported(const Jet4TextSortOrder& sort_order) noexcept;
+
+// Encodes a non-NULL text index key under `sort_order`, including its start flags.
+// @param sort_order the column's Jet4 text sort order (LCID and version byte).
+// @param text the key in UTF-8; it is converted to UTF-16 code units (at most 255).
+// @param descending true to bytes as a descending key.
+// @return the encoded key bytes.
+// @throws std::invalid_argument for an unsupported sort order or oversized text.
+std::vector<std::uint8_t> encode_jet4_text_key(const Jet4TextSortOrder& sort_order,
+                                               std::string_view text,
+                                               bool descending);
 // True when the writer can build index keys for `column` (supported type and collation).
 bool jet4_index_key_supported(const ColumnDefinition& column) noexcept;
 inline constexpr std::size_t jet4_max_index_key_length = 510;
