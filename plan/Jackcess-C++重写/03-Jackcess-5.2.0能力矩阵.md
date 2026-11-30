@@ -28,7 +28,7 @@ Jackcess 标签 `jackcess-5.2.0`，源码提交 `6159c680933625ffa952334b5e0e6b2
 | TB-01 | Database/Table 读取 Jet4 本地表、列和类型 | Database::tables / catalog | 部分实现 | 通过 · C catalog、real_sample（真实 PGeo 库 47 张表与固定 JAR 全表一致）、jet4_data_read（13 种列类型与 6 行值） | W02 |
 | TB-02 | TableBuilder 创建 V2000 支持类型的空表及跨页表定义 | Database::create、TableBuilder / write | 已完成 | 通过 · C database_create（多页定义） | W02 |
 | TB-03 | TableBuilder 创建 V2003 已覆盖类型的空表；既有跨页定义可修改 | 同 TB-02 | 已完成 | 通过 · C database_create（V2003）、multipage_definition_v2003（后续改定义） | W02 |
-| TB-04 | TableUpdater、列类型和标识符规则 | TableBuilder、Table::add_index / write；加列及更广标识符规则待补 | 部分实现 | 通过 · C database_create（当前结构写入范围） | W10 |
+| TB-04 | TableUpdater、列类型和标识符规则 | TableBuilder、Table::add_index、Table::add_column / write；删除列、列类型变更、MEMO/OLE 加列及更广标识符规则待补 | 部分实现 | 通过 · C database_create、add_column_v2000/v2003（本机）；J 固定 5.2.0 读回加列产物 | W10 |
 | TB-05 | TableMetaData 与系统、隐藏、链接对象分类 | Database::tables、Table::is_hidden、linked_tables / catalog | 已完成 | 通过 · C catalog、real_sample、hidden_table（MSysObjects 0x08 翻转后仍列出且标记隐藏） | W10 |
 | RW-01 | Table.addRow/addRows，V2000 支持类型写入并回读 | Table::add_row/add_rows / write | 已完成 | 通过 · C database_create（固定、变长及批量） | W02 |
 | RW-02 | Table.addRow/addRows，V2003 支持类型写入并回读 | 同 RW-01 | 已完成 | 通过 · C database_create（V2003 写入切片） | W02 |

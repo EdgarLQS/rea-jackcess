@@ -6,7 +6,7 @@
 
 当前重点是**只读**：Jet3、Jet4 V2000/V2003（含 Generic Jet4）和 ACE V2007/V2010/V2016/V2019 的普通表读取，以及 ACE 复杂列、PGeo 原始载荷与 CSV 导入导出。只读路线图完成 20/21，仅剩真实 AR-10（非标记 LONG 复杂外键）未取得语料；发布承诺、已知差异与证据见[可读特性与已知差异](plan/Jackcess-C++重写/16-可读特性与已知差异.md)和[只读发布记录](plan/Jackcess-C++重写/17-只读发布记录.md)。
 
-写入能力处于开发中：Jet4 V2000/V2003 支持建库建表、索引、行增删改、外键关系与级联、属性块和链接表；批量建表时 `MSysObjects` 数据页、系统索引及 inline→reference owned-page map 已在本机和固定 JAR 验证到 600 张表。ACE V2007/V2010/V2016/V2019 支持既有库普通表行增删改、建表、索引、关系与属性块保存，含复杂列、计算列、`EXT_DATE_TIME` 或 `BIG_BINARY` 的表整表拒绝写入。Jet3 写入、ACE 复杂列写入、ACE 结构变更、查询与表达式执行尚未实现；ACE 系统目录页满场景和超过 usage map 引用槽容量的大库仍待验证。写入 API 不在首期只读发布承诺内；普通表可编辑里程碑已达到 `0.2.0-edit-preview` 发布候选状态（Windows、Linux x86_64/ARM64、ASan/UBSan、Access 2024 与固定 JAR 回读均通过，尚未打 tag），路线与证据见[普通表可编辑实施计划](plan/Jackcess-C++重写/18-普通表可编辑实施计划.md)和[里程碑记录](plan/Jackcess-C++重写/19-普通表可编辑发布记录.md)；完整写入对齐另立计划。
+写入能力处于开发中：Jet4 V2000/V2003 支持建库建表、索引、行增删改、外键关系与级联、属性块和链接表；批量建表时 `MSysObjects` 数据页、系统索引及 inline→reference owned-page map 已在本机和固定 JAR 验证到 600 张表。ACE V2007/V2010/V2016/V2019 支持既有库普通表行增删改、建表、索引、关系与属性块保存，含复杂列、计算列、`EXT_DATE_TIME` 或 `BIG_BINARY` 的表整表拒绝写入；ACE V2016/V2019 的 `MSysObjects` 数据页、系统索引分裂与 owned-page map 转引用已在本机与固定 JAR 验证到 600 张表。Jet4/ACE 既有普通表可用 `Table::add_column` 追加列（BOOLEAN、定长数值/GUID/日期、TEXT、BINARY、NUMERIC；旧行读为 NULL；MEMO/OLE 与删除列/列类型变更尚未实现）。Jet3 写入、ACE 复杂列写入、ACE 结构变更、查询与表达式执行尚未实现；超过 usage map 引用槽容量的大库仍待验证。写入 API 不在首期只读发布承诺内；普通表可编辑里程碑已达到 `0.2.0-edit-preview` 发布候选状态（Windows、Linux x86_64/ARM64、ASan/UBSan、Access 2024 与固定 JAR 回读均通过，尚未打 tag），路线与证据见[普通表可编辑实施计划](plan/Jackcess-C++重写/18-普通表可编辑实施计划.md)和[里程碑记录](plan/Jackcess-C++重写/19-普通表可编辑发布记录.md)；完整写入对齐另立计划。
 
 ## 快速开始
 
@@ -44,7 +44,7 @@ Windows 仅用于本机开发验证，不在发布平台范围内。MSYS2 UCRT64
 | 范围 | 状态 |
 |---|---|
 | 只读 | Jet3（代码页 1252/819/28591/936/932/1251）、Jet4 V2000/V2003/Generic、ACE V2007/V2010/V2016/V2019 普通表；列/索引/关系/属性/保存查询目录；多值/附件/版本历史/unsupported 复杂值类型化读取；计算列与 `EXT_DATE_TIME` 已存结果（不求值）；CSV 导入导出；PGeo 图层/OBJECTID/属性/原始 SHAPE |
-| 写入 | Jet4 V2000/V2003 与 ACE V2007/V2010/V2016/V2019 普通表：建表、单列与复合索引、行追加/更新/删除、外键关系与级联、属性块保存；Jet4 另有空库创建与链接表登记；ACE 复杂/计算/扩展日期/BIG_BINARY 表整表拒绝；开发中 |
+| 写入 | Jet4 V2000/V2003 与 ACE V2007/V2010/V2016/V2019 普通表：建表、加列、单列与复合索引、行追加/更新/删除、外键关系与级联、属性块保存；Jet4 另有空库创建与链接表登记；ACE 复杂/计算/扩展日期/BIG_BINARY 表整表拒绝；开发中 |
 | 加密 | `DatabaseOptions::page_codec` 只读解码页 1 及以后；无 codec 时以 `unsupported_operation` 拒绝编码/MSISAM 库，读写打开编码库同样拒绝 |
 | 未实现 | Jet3 写入、ACE 复杂列写入、ACE 结构变更、查询与表达式执行、加密页写入、ODBC 直连、GDAL 几何解码、表/索引删除 |
 
