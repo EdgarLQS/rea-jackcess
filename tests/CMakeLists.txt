@@ -27,13 +27,15 @@ target_link_libraries(rea_jackcess_database_create_tests PRIVATE rea_jackcess::c
 target_include_directories(rea_jackcess_database_create_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
 add_test(NAME database_create COMMAND rea_jackcess_database_create_tests)
 
-# Adding many user tables must allocate additional MSysObjects data pages and update both maps.
+# Adding many user tables must grow MSysObjects data pages and indexes while updating page maps.
 add_executable(rea_jackcess_catalog_growth_tests catalog_growth_test.cpp)
 target_link_libraries(rea_jackcess_catalog_growth_tests PRIVATE rea_jackcess::core)
 target_include_directories(rea_jackcess_catalog_growth_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
 foreach(catalog_format v2000 v2003)
     add_test(NAME catalog_growth_${catalog_format}
         COMMAND rea_jackcess_catalog_growth_tests ${catalog_format})
+    add_test(NAME catalog_index_growth_${catalog_format}
+        COMMAND rea_jackcess_catalog_growth_tests ${catalog_format} 200)
 endforeach()
 
 add_executable(rea_jackcess_catalog_tests catalog_test.cpp)

@@ -61,18 +61,32 @@ bool global_page_is_allocated(const std::filesystem::path& path, std::uint64_t p
               !declaration.rows.front().overflow && declaration.rows.front().bytes.size() >= 5,
           "the database has an invalid global usage map");
     const auto& bytes = declaration.rows.front().bytes;
-    check(bytes[0] == 0, "catalog growth fixture unexpectedly promoted the global usage map");
-    const std::uint64_t first_page = rea_jackcess::detail::read_u32(bytes, 1);
-    const std::uint64_t capacity = (bytes.size() - 5) * 8;
-    check(page_number >= first_page && page_number - first_page < capacity,
-          "the global inline usage map does not cover a catalog page");
-    const auto bit = page_number - first_page;
-    return (declaration_page.at(declaration.rows.front().start_offset + 5 + bit / 8) &
-            (1u << (bit % 8))) == 0;
+    if (bytes[0] == 0) {
+        const std::uint64_t first_page = rea_jackcess::detail::read_u32(bytes, 1);
+        const std::uint64_t capacity = (bytes.size() - 5) * 8;
+        check(page_number >= first_page && page_number - first_page < capacity,
+              "the global inline usage map does not cover the allocated page");
+        const auto bit = page_number - first_page;
+        return (declaration_page.at(declaration.rows.front().start_offset + 5 + bit / 8) &
+                (1u << (bit % 8))) == 0;
+    }
+    check(bytes[0] == 1, "the global usage map has an unsupported representation");
+    const std::uint64_t capacity = (file.format().page_size - 4) * 8;
+    const std::uint64_t slot = page_number / capacity;
+    check(slot < (bytes.size() - 1) / 4,
+          "the global reference usage map has no slot for an allocated page");
+    const auto map_page_number = rea_jackcess::detail::read_u32(bytes, 1 + slot * 4);
+    check(map_page_number != 0, "the global usage map has no bitmap for an allocated page");
+    const auto map_page = file.read_page(map_page_number);
+    check(map_page[0] == static_cast<std::uint8_t>(rea_jackcess::detail::PageType::usage_map),
+          "the global usage map references an invalid bitmap page");
+    const auto bit = page_number % capacity;
+    return (map_page[4 + bit / 8] & (1u << (bit % 8))) == 0;
 }
 
-void test_catalog_page_growth(DatabaseFormat format, const std::filesystem::path& path) {
-    constexpr int added_tables = 70;
+void test_catalog_page_growth(DatabaseFormat format,
+                              const std::filesystem::path& path,
+                              int added_tables) {
     {
         auto database = Database::create(path, format, {});
         (void)database;
@@ -128,6 +142,36 @@ void test_catalog_page_growth(DatabaseFormat format, const std::filesystem::path
     }
     check(live_catalog_rows == system_table->definition.row_count,
           "MSysObjects row count differs from its owned data pages");
+
+    if (added_tables >= 200) {
+        const auto parent_name = std::find_if(system_table->definition.indexes.begin(),
+                                               system_table->definition.indexes.end(),
+                                               [](const auto& index) {
+                                                   return index.name == "ParentIdName";
+                                               });
+        check(parent_name != system_table->definition.indexes.end() &&
+                  parent_name->index_data_number < system_table->definition.physical_indexes.size(),
+              "MSysObjects has no usable ParentIdName physical index");
+        const auto& physical =
+            system_table->definition.physical_indexes[parent_name->index_data_number];
+        const auto root = file.read_page(physical.root_page_number);
+        check(root[26] > 0 &&
+                  root[0] == static_cast<std::uint8_t>(rea_jackcess::detail::PageType::index_node),
+              "creating 200 tables did not split the ParentIdName root into a B-tree node");
+        const auto index_pages =
+            rea_jackcess::detail::read_usage_map_pages(file, physical.owned_pages);
+        check(index_pages.size() > 1,
+              "the ParentIdName owned-page map does not include split index pages");
+        for (const auto page_number : index_pages) {
+            const auto page = file.read_page(page_number);
+            check((page[0] == static_cast<std::uint8_t>(rea_jackcess::detail::PageType::index_leaf) ||
+                   page[0] == static_cast<std::uint8_t>(rea_jackcess::detail::PageType::index_node)) &&
+                      rea_jackcess::detail::read_u32(page, 4) == system_table->definition_page_number,
+                  "ParentIdName owns a page with the wrong type or table definition");
+            check(global_page_is_allocated(path, page_number),
+                  "a split ParentIdName page is free in the global usage map");
+        }
+    }
 }
 
 DatabaseFormat parse_format(const std::string& text) {
@@ -143,21 +187,27 @@ DatabaseFormat parse_format(const std::string& text) {
 }  // namespace
 
 int main(int argc, char** argv) {
-    if (argc != 2 && argc != 3) {
-        std::cerr << "usage: catalog_growth_test <v2000|v2003> [output-directory]\n";
+    if (argc < 2 || argc > 4) {
+        std::cerr << "usage: catalog_growth_test <v2000|v2003> [table-count] [output-directory]\n";
         return 2;
     }
     try {
+        const int table_count = argc >= 3 ? std::stoi(argv[2]) : 70;
+        if (table_count <= 0) {
+            throw std::invalid_argument("table-count must be positive");
+        }
         std::unique_ptr<TemporaryDirectory> temporary;
         std::filesystem::path directory;
-        if (argc == 3) {
-            directory = argv[2];
+        if (argc == 4) {
+            directory = argv[3];
             std::filesystem::create_directories(directory);
         } else {
             temporary = std::make_unique<TemporaryDirectory>();
             directory = temporary->path();
         }
-        test_catalog_page_growth(parse_format(argv[1]), directory / "catalog-growth.mdb");
+        test_catalog_page_growth(parse_format(argv[1]),
+                                 directory / "catalog-growth.mdb",
+                                 table_count);
         std::cout << "MSysObjects catalog page growth tests passed\n";
         return 0;
     } catch (const std::exception& error) {
