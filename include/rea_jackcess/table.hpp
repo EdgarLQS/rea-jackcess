@@ -375,6 +375,15 @@ public:
     // Builds an index over the current rows of a writable local Jet4 table.
     void add_index(const IndexBuilder& index);
 
+    // Appends one column to a writable local Jet4/ACE table definition, matching Jackcess
+    // TableUpdater.addColumn: the column definition and name are added and the table header counts
+    // are bumped. Existing rows are not rewritten, so the new column reads as NULL in them.
+    // Supported types are BOOLEAN, fixed integral/float/GUID/date, TEXT, BINARY and NUMERIC;
+    // MEMO and OLE need usage-map rows and are rejected. Throws unsupported_operation for an
+    // unsupported type, a duplicate name, a MAX columns table, or a table with deleted columns.
+    // @param column the new column's name and type.
+    void add_column(const ColumnBuilder& column);
+
     // Whether explicit values may be inserted into this table's AutoNumber columns. Defaults to
     // false, matching Jackcess: while disabled a supplied AutoNumber value is replaced by the next
     // generated value. The setting is per database handle and is not stored in the file.

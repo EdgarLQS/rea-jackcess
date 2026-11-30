@@ -3495,6 +3495,148 @@ TableDefinition add_jet4_index(Jet4WriteContext& context, std::size_t table_inde
     return updated;
 }
 
+TableDefinition add_jet4_column(Jet4WriteContext& context, std::size_t table_index,
+                                const ColumnBuilder& column) {
+    const auto& table = context.schema.tables.at(table_index);
+    if (!context.writable) {
+        unsupported_table_write(context.file, table.name, "Column creation requires a writable database");
+    }
+    if (!context.write_state_valid) {
+        throw_table_error(DatabaseErrorCode::io_error, context.file, table.name,
+                          "Database write state is invalid after a previous write failure");
+    }
+    const auto file = PageFile::open(context.file.path());
+    if (file.page_count() != context.file.page_count()) {
+        throw_table_error(DatabaseErrorCode::io_error, file, table.name,
+                          "Database file size changed outside this writable handle");
+    }
+    auto definition = read_current_table_definition(file, table);
+    validate_local_table(file, table, definition);
+
+    const auto same_name = [](const std::string& lhs, const std::string& rhs) {
+        const auto lower_ascii = [](unsigned char c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; };
+        return lhs.size() == rhs.size() &&
+               std::equal(lhs.begin(), lhs.end(), rhs.begin(), rhs.end(),
+                          [&](char a, char b) { return lower_ascii(a) == lower_ascii(b); });
+    };
+    if (column.name().empty() || column.name().size() > 64 ||
+        !std::all_of(column.name().begin(), column.name().end(), [](unsigned char c) {
+            return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+                   c == '_' || c == ' ';
+        }) || column.name().front() == ' ' || column.name().back() == ' ') {
+        unsupported_table_write(file, table.name,
+                                "Column names currently support 1-64 ASCII letters, digits, spaces, and underscores");
+    }
+    for (const auto& existing : definition.columns) {
+        if (same_name(existing.name, column.name())) {
+            unsupported_table_write(file, table.name, "A column with this name already exists");
+        }
+    }
+    const bool boolean_column = jet4_is_boolean_type(column.type());
+    const auto* fixed_type = jet4_fixed_type(column.type());
+    const auto* variable_type = jet4_variable_type(column.type());
+    if (!boolean_column && (fixed_type == nullptr) == (variable_type == nullptr)) {
+        unsupported_table_write(file, table.name,
+                                "Adding a column supports BOOLEAN, fixed integral/float, TEXT, BINARY and NUMERIC columns only");
+    }
+    if (jet4_is_long_value_type(column.type())) {
+        unsupported_table_write(file, table.name,
+                                "Adding a MEMO or OLE column is not yet supported");
+    }
+    if (column.type() == DataType::numeric) {
+        const auto precision = column.precision().value_or(18);
+        const auto scale = column.scale().value_or(0);
+        if (precision < 1 || precision > 28) {
+            unsupported_table_write(file, table.name, "A NUMERIC precision must be between 1 and 28");
+        }
+        if (scale > 28) {
+            unsupported_table_write(file, table.name, "A NUMERIC scale must be between 0 and 28");
+        }
+    }
+    if (column.text_sort_order() && column.type() != DataType::text &&
+        column.type() != DataType::memo) {
+        unsupported_table_write(file, table.name, "A text sort order can only be set on TEXT or MEMO columns");
+    }
+    if (column.type() == DataType::int64 && file.format().version == EngineVersion::jet4) {
+        unsupported_table_write(file, table.name,
+                                "LONG LONG columns are ACE-only and cannot be added to a Jet4 V2000/V2003 file");
+    }
+    if (column.auto_number()) {
+        // Jackcess only allows one AutoNumber column per type and a single new one here.
+        if (column.type() != DataType::int32) {
+            unsupported_table_write(file, table.name, "Only LONG columns can be AutoNumber columns");
+        }
+        for (const auto& existing : definition.columns) {
+            if ((existing.flags & auto_number_column_flag) != 0 && existing.type == jet4_long_type_code) {
+                unsupported_table_write(file, table.name,
+                                        "A table can only have one LONG AutoNumber column");
+            }
+        }
+    }
+    // The current row layout must be dense; otherwise fixed offsets or variable indexes cannot be
+    // computed without rewriting existing rows, which this slice does not do.
+    if (definition.maximum_column_count != definition.columns.size() ||
+        definition.column_count != definition.columns.size()) {
+        unsupported_table_write(file, table.name,
+                                "Adding a column requires a dense table definition without deleted columns");
+    }
+
+    Jet4ColumnPlacement placement{};
+    placement.column_number = static_cast<std::uint16_t>(definition.columns.size());
+    std::uint16_t max_id = 0;
+    std::uint64_t fixed_size = 0;
+    std::uint16_t max_variable_index = 0;
+    for (const auto& existing : definition.columns) {
+        max_id = std::max(max_id, existing.column_id);
+        if ((existing.flags & 0x01) != 0 && !jet4_is_boolean_type(existing.type)) {
+            fixed_size = std::max<std::uint64_t>(fixed_size,
+                                                 static_cast<std::uint64_t>(existing.fixed_data_offset) + existing.length);
+        }
+        if ((existing.flags & 0x01) == 0) {
+            max_variable_index = std::max<std::uint16_t>(
+                max_variable_index, static_cast<std::uint16_t>(existing.variable_table_index + 1));
+        }
+    }
+    placement.column_id = static_cast<std::uint16_t>(max_id + 1);
+    placement.precision = column.precision().value_or(18);
+    placement.scale = column.scale().value_or(0);
+    if (column.text_sort_order()) {
+        placement.text_sort_order = Jet4TextSortOrder{column.text_sort_order()->lcid,
+                                                      static_cast<std::uint8_t>(column.text_sort_order()->version)};
+    }
+    if (boolean_column) {
+        placement.type_code = jet4_boolean_type_code;
+        placement.flags = 0x03;
+        placement.length = 1;
+        placement.fixed_data_offset = 0;
+    } else if (fixed_type != nullptr) {
+        if (fixed_size + fixed_type->byte_size > std::numeric_limits<std::uint16_t>::max()) {
+            unsupported_table_write(file, table.name, "Table fixed data layout exceeds the format limit");
+        }
+        placement.type_code = fixed_type->jet_type_code;
+        placement.flags = static_cast<std::uint8_t>(0x03 | (column.auto_number() ? 0x04 : 0x00));
+        placement.length = fixed_type->byte_size;
+        placement.fixed_data_offset = static_cast<std::uint16_t>(fixed_size);
+    } else {
+        placement.type_code = variable_type->jet_type_code;
+        placement.flags = 0x02;
+        placement.length = variable_type->maximum_byte_size;
+        placement.variable_table_index = max_variable_index;
+        if (column.type() == DataType::numeric) {
+            placement.length = 17;
+        }
+    }
+
+    auto write = definition_with_added_jet4_column(file, table, definition, placement, column.name(),
+                                                   file.page_count());
+    Jet4StagedPages staged;
+    stage_definition_write(file, staged, std::move(write));
+    write_jet4_schema_pages(context, file, table.name, staged, {});
+    auto updated = read_table_definition(context.file, table.definition_page_number);
+    updated.column_properties_available = table.definition.column_properties_available;
+    return updated;
+}
+
 std::vector<RowId> append_jet4_rows(Jet4WriteContext& context,
                                     std::size_t table_index,
                                     const std::vector<std::vector<Value>>& rows) {

@@ -3,6 +3,13 @@
 
 #include "rea_jackcess/database.hpp"
 
+#include "catalog/table_catalog.hpp"
+#include "catalog/usage_map.hpp"
+#include "page/data_page.hpp"
+#include "page/page_file.hpp"
+#include "page/page_types.hpp"
+#include "util/little_endian.hpp"
+
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
@@ -424,12 +431,123 @@ void run_create(const std::filesystem::path& source) {
     }
 }
 
+// Creating many tables in an ACE database exhausts the first MSysObjects data page, splits the
+// system indexes and eventually promotes their owned-page maps to reference bitmaps. Each table is
+// created through its own read-write handle, so every step reopens and re-parses the grown catalog.
+void run_create_growth(const std::filesystem::path& source, int table_count) {
+    TemporaryDirectory directory;
+    const auto path = directory.file("ace-create-growth.accdb");
+    std::filesystem::copy_file(source, path);
+    // The source sample may already carry user tables, so the baseline counts only its own there.
+    const auto growth_table_count = [&] {
+        auto database = Database::open(path);
+        std::size_t count = 0;
+        for (const auto& table : database.tables()) {
+            if (table.is_user_table() && table.name().rfind("AceGrowth", 0) == 0) {
+                ++count;
+            }
+        }
+        return count;
+    };
+    const std::size_t baseline = growth_table_count();
+    std::vector<std::string> table_names;
+    for (int index = 0; index < table_count; ++index) {
+        auto database = Database::open(path, DatabaseOpenMode::read_write);
+        database.create_table(
+            rea_jackcess::TableBuilder("AceGrowth" + std::to_string(baseline + index))
+                .add_column("Id", rea_jackcess::DataType::int32));
+        table_names.push_back("AceGrowth" + std::to_string(baseline + index));
+    }
+    {
+        auto database = Database::open(path);
+        check(growth_table_count() == table_names.size(),
+              "reopening did not find all ACE tables after MSysObjects page growth");
+        for (const auto& name : table_names) {
+            check(find_table(database, name).columns().size() == 1,
+                  "a created ACE table is missing after MSysObjects page growth");
+        }
+    }
+
+    const auto file = rea_jackcess::detail::PageFile::open(path);
+    const auto catalog = rea_jackcess::detail::read_table_schema_catalog(file);
+    const auto system_table = std::find_if(catalog.tables.begin(), catalog.tables.end(), [](const auto& table) {
+        return table.name == "MSysObjects";
+    });
+    check(system_table != catalog.tables.end(), "the ACE system catalog has no MSysObjects definition");
+    const auto declaration_map_type = [&](const rea_jackcess::detail::UsageMapReference& reference) {
+        const auto page = file.read_page(reference.page_number);
+        const auto parsed = rea_jackcess::detail::parse_data_page(file, reference.page_number, page);
+        check(reference.row_number < parsed.rows.size() && !parsed.rows[reference.row_number].deleted &&
+                  !parsed.rows[reference.row_number].bytes.empty(),
+              "an ACE usage map declaration row is invalid");
+        return parsed.rows[reference.row_number].bytes.front();
+    };
+    const auto owned_pages = rea_jackcess::detail::read_usage_map_pages(file, system_table->definition.owned_pages);
+    check(owned_pages.size() >= 3,
+          "creating many ACE tables did not allocate multiple MSysObjects data pages");
+    std::uint64_t live_catalog_rows = 0;
+    for (const auto page_number : owned_pages) {
+        const auto page = file.read_page(page_number);
+        check(page[0] == static_cast<std::uint8_t>(rea_jackcess::detail::PageType::data) &&
+                  rea_jackcess::detail::read_u32(page, 4) == system_table->definition_page_number,
+              "MSysObjects owns an ACE page with the wrong page type or table definition");
+        const auto parsed = rea_jackcess::detail::parse_data_page(file, page_number, page);
+        for (const auto& row : parsed.rows) {
+            if (!row.deleted) {
+                ++live_catalog_rows;
+            }
+        }
+    }
+    check(live_catalog_rows == system_table->definition.row_count,
+          "ACE MSysObjects row count differs from its owned data pages");
+    if (table_count >= 400) {
+        check(declaration_map_type(system_table->definition.owned_pages) == 1,
+              "the ACE MSysObjects owned-page map did not promote to reference bitmaps");
+    }
+    const auto validate_system_index = [&](const char* name, bool expect_split, bool expect_reference_map) {
+        const auto named = std::find_if(system_table->definition.indexes.begin(),
+                                        system_table->definition.indexes.end(),
+                                        [&](const auto& index) { return index.name == name; });
+        check(named != system_table->definition.indexes.end() &&
+                  named->index_data_number < system_table->definition.physical_indexes.size(),
+              "ACE MSysObjects has no usable requested physical index");
+        const auto& physical = system_table->definition.physical_indexes[named->index_data_number];
+        if (expect_split) {
+            const auto root = file.read_page(physical.root_page_number);
+            check(root[26] > 0 &&
+                      root[0] == static_cast<std::uint8_t>(rea_jackcess::detail::PageType::index_node),
+                  "ACE catalog growth did not split a system index root into a B-tree node");
+            check(rea_jackcess::detail::read_usage_map_pages(file, physical.owned_pages).size() > 1,
+                  "the ACE system index owned-page map does not include split index pages");
+        }
+        if (expect_reference_map) {
+            check(declaration_map_type(physical.owned_pages) == 1,
+                  "an ACE system index owned-page map did not promote to reference bitmaps");
+        }
+    };
+    if (table_count >= 200) {
+        validate_system_index("ParentIdName", true, table_count >= 600);
+    }
+    if (table_count >= 600) {
+        validate_system_index("Id", true, true);
+    }
+}
+
+int run_growth(const std::filesystem::path& fixture, const char* profile) {
+    if (profile == std::string("growth200")) {
+        run_create_growth(fixture, 200);
+    } else {
+        run_create_growth(fixture, 600);
+    }
+    return 0;
+}
+
 }  // namespace
 
 int main(int argc, char* argv[]) {
     if (argc != 3) {
-        std::cerr << "usage: ace_write_test <fixture.accdb> "
-                     "<v2016|v2010|v2007|int64|v2019|create|extras|props|props_reject|reject>\n";
+        std::cerr << "usage: ace_write_test <fixture.accdb> <v2016|v2010|v2007|int64|v2019|create|"
+                     "growth200|growth|extras|props|props_reject|reject>\n";
         return 2;
     }
     const std::filesystem::path fixture = argv[1];
@@ -441,6 +559,8 @@ int main(int argc, char* argv[]) {
         const std::string profile = argv[2];
         if (profile == "create") {
             run_create(fixture);
+        } else if (profile == "growth200" || profile == "growth") {
+            run_growth(fixture, argv[2]);
         } else if (profile == "extras") {
             run_extras(fixture);
         } else if (profile == "props") {

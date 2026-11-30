@@ -67,6 +67,12 @@ void update_jet4_row(Jet4WriteContext& context,
 
 TableDefinition add_jet4_index(Jet4WriteContext& context, std::size_t table_index, const IndexBuilder& index);
 
+// Adds one column to an existing local Jet4/ACE table, mirroring Jackcess TableUpdater.addColumn:
+// the column definition, its name and (for long-value columns) usage-map rows are appended to the
+// table definition. Existing rows are not rewritten; new columns read as NULL there.
+TableDefinition add_jet4_column(Jet4WriteContext& context, std::size_t table_index,
+                                const ColumnBuilder& column);
+
 void delete_jet4_row(Jet4WriteContext& context, std::size_t table_index, RowId row_id);
 
 }

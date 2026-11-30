@@ -77,6 +77,25 @@ DataType public_data_type(std::uint8_t type_code) {
     }
 }
 
+std::vector<ColumnInfo> public_columns(const detail::TableDefinition& definition) {
+    std::vector<ColumnInfo> result;
+    result.reserve(definition.columns.size());
+    for (const auto& column : definition.columns) {
+        result.push_back({column.name,
+                          public_data_type(column.calculated_result_type.value_or(column.type)),
+                          column.type,
+                          column.length,
+                          column.precision,
+                          column.scale,
+                          (column.flags & 0x01) != 0,
+                          column.calculated,
+                          column.nullable,
+                          column.complex_type_id,
+                          column.complex_value_foreign_key});
+    }
+    return result;
+}
+
 std::vector<IndexInfo> public_indexes(const detail::TableDefinition& definition) {
     constexpr std::uint8_t unique_index_flag = 0x01;
     constexpr std::uint8_t ignore_nulls_index_flag = 0x02;
@@ -1918,6 +1937,19 @@ void Table::add_index(const IndexBuilder& index) {
         auto definition = detail::add_jet4_index(context, state.schema_index, index);
         auto indexes = public_indexes(definition);
         database.indexes[state.schema_index] = std::move(indexes);
+        database.schema.tables[state.schema_index].definition = std::move(definition);
+    });
+}
+
+void Table::add_column(const ColumnBuilder& column) {
+    const auto& state = checked_state(state_);
+    auto& database = *state.database;
+    detail::Jet4WriteContext context{database.file, database.schema, database.writable,
+                                     database.write_state_valid, database.write_mutex};
+    detail::run_jet4_write_operation(context, [&] {
+        auto definition = detail::add_jet4_column(context, state.schema_index, column);
+        auto columns = public_columns(definition);
+        database.columns[state.schema_index] = std::move(columns);
         database.schema.tables[state.schema_index].definition = std::move(definition);
     });
 }

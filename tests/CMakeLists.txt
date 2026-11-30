@@ -168,6 +168,15 @@ foreach(create_table_format v2000 v2003)
         COMMAND rea_jackcess_create_table_tests ${create_table_format})
 endforeach()
 
+# Table::add_column appends a column to an existing definition; existing rows read it as NULL.
+add_executable(rea_jackcess_add_column_tests add_column_test.cpp)
+target_link_libraries(rea_jackcess_add_column_tests PRIVATE rea_jackcess::core)
+target_include_directories(rea_jackcess_add_column_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+foreach(add_column_format v2000 v2003)
+    add_test(NAME add_column_${add_column_format}
+        COMMAND rea_jackcess_add_column_tests ${add_column_format} "${CMAKE_CURRENT_BINARY_DIR}")
+endforeach()
+
 # Cursor navigation, projection and filtering.
 add_executable(rea_jackcess_cursor_tests cursor_test.cpp)
 target_link_libraries(rea_jackcess_cursor_tests PRIVATE rea_jackcess::core)
@@ -201,6 +210,7 @@ add_test(NAME ace2010_calculated_fields
 # (return code 77) when its sample is absent.
 add_executable(rea_jackcess_ace_write_tests ace_write_test.cpp)
 target_link_libraries(rea_jackcess_ace_write_tests PRIVATE rea_jackcess::core)
+target_include_directories(rea_jackcess_ace_write_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
 foreach(ace_write_case IN ITEMS v2007 v2010 v2016 int64 v2019)
     if(ace_write_case STREQUAL "v2016")
         set(ace_write_fixture "${REA_JACKCESS_FIXTURE_DIR}/ace-v2016.accdb")
@@ -224,14 +234,32 @@ foreach(ace_create_case IN ITEMS v2016 v2019)
     if(ace_create_case STREQUAL "v2016")
         set(ace_create_fixture "${REA_JACKCESS_FIXTURE_DIR}/ace-v2016.accdb")
     else()
-        # An empty V2019 database; the generated fixtures have a full MSysObjects page, which the
-        # system-table page allocator does not yet extend.
+        # An empty V2019 database; table creation has to extend its full MSysObjects page.
         set(ace_create_fixture
             "${CMAKE_CURRENT_SOURCE_DIR}/../test_data_only_read/upstream-jackcess-v2/empty2019.accdb")
     endif()
     add_test(NAME ace_create_${ace_create_case}
         COMMAND rea_jackcess_ace_write_tests "${ace_create_fixture}" create)
     set_tests_properties(ace_create_${ace_create_case} PROPERTIES SKIP_RETURN_CODE 77)
+endforeach()
+# Growing the ACE system catalog past one MSysObjects page: system index splits, then the
+# owned-page maps promote to reference bitmaps. Each creation reopens the database.
+foreach(ace_growth_case IN ITEMS "v2016:200:growth200" "v2016:600:growth"
+                                "v2019:200:growth200" "v2019:600:growth")
+    string(REPLACE ":" ";" ace_growth_parts "${ace_growth_case}")
+    list(GET ace_growth_parts 0 ace_growth_version)
+    list(GET ace_growth_parts 1 ace_growth_count)
+    list(GET ace_growth_parts 2 ace_growth_profile)
+    if(ace_growth_version STREQUAL "v2016")
+        set(ace_growth_fixture "${REA_JACKCESS_FIXTURE_DIR}/ace-v2016.accdb")
+    else()
+        set(ace_growth_fixture
+            "${CMAKE_CURRENT_SOURCE_DIR}/../test_data_only_read/upstream-jackcess-v2/empty2019.accdb")
+    endif()
+    add_test(NAME ace_catalog_growth_${ace_growth_version}_${ace_growth_count}
+        COMMAND rea_jackcess_ace_write_tests "${ace_growth_fixture}" ${ace_growth_profile})
+    set_tests_properties(ace_catalog_growth_${ace_growth_version}_${ace_growth_count}
+        PROPERTIES SKIP_RETURN_CODE 77 LABELS "large" TIMEOUT 600)
 endforeach()
 add_test(NAME ace_extras_v2016
     COMMAND rea_jackcess_ace_write_tests "${REA_JACKCESS_FIXTURE_DIR}/ace-v2016.accdb" extras)
