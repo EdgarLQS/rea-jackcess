@@ -432,6 +432,20 @@ add_test(NAME complex_link_corrupt
     COMMAND rea_jackcess_complex_link_corrupt_tests
             "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/complex-data-v2007.accdb")
 
+# Linked-table catalog samples (one ODBC link, one file link) from the upstream 5.2.0 V2007
+# resources; only available on machines that carry a Jackcess checkout.
+set(REA_JACKCESS_V2007_DIR "$ENV{HOME}/Documents/GitHub/jackcess/src/test/resources/data/V2007"
+    CACHE PATH "Directory holding the upstream V2007 samples")
+if(EXISTS "${REA_JACKCESS_V2007_DIR}/linkedOdbcV2007.accdb")
+    add_executable(rea_jackcess_linked_odbc_tests linked_odbc_test.cpp)
+    target_link_libraries(rea_jackcess_linked_odbc_tests PRIVATE rea_jackcess::core)
+    add_test(NAME linked_catalog
+        COMMAND rea_jackcess_linked_odbc_tests
+                "${REA_JACKCESS_V2007_DIR}/linkedOdbcV2007.accdb"
+                "${REA_JACKCESS_V2007_DIR}/linkedV2007.accdb")
+    set_tests_properties(linked_catalog PROPERTIES SKIP_RETURN_CODE 77)
+endif()
+
 # Jet3 support is staged; the upstream 5.2.0 test resources are only available on machines that
 # carry a Jackcess checkout. Point REA_JACKCESS_JET3_DIR at its V1997 directory to run the check.
 set(REA_JACKCESS_JET3_DIR "$ENV{HOME}/Documents/GitHub/jackcess/src/test/resources/data/V1997"

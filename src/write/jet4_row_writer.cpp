@@ -23,7 +23,9 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <chrono>
 #include <cmath>
+#include <ctime>
 #include <cstdint>
 #include <cstring>
 #include <cstdio>
@@ -3878,6 +3880,10 @@ void update_jet4_row_impl(Jet4WriteContext& context, std::size_t table_index, Ro
                           const std::vector<Value>& values, CascadeSeed& seed,
                           const std::vector<std::uint8_t>* property_bytes, bool allow_complex);
 
+void add_jet4_complex_item(Jet4WriteContext& context, std::size_t table_index,
+                           const std::string& column_name, RowId parent_row_id, const Value& value,
+                           const AttachmentPayload* attachment, const std::string* version_text);
+
 // Adds one multi-value/attachment item to a parent row's complex column. The parent cell stores a
 // foreign key; a new key is assigned (max flat key + 1) when the cell is empty. A flat-table row
 // [fk, pk, value] is appended and the parent row's key is written back in the same batch.
@@ -3885,7 +3891,31 @@ void add_jet4_complex_value(Jet4WriteContext& context,
                             std::size_t table_index,
                             const std::string& column_name,
                             RowId parent_row_id,
-                            const Value& value) {
+                            const Value& value,
+                            const AttachmentPayload* attachment) {
+    add_jet4_complex_item(context, table_index, column_name, parent_row_id, value, attachment, nullptr);
+}
+
+void add_jet4_complex_version(Jet4WriteContext& context, std::size_t table_index,
+                              const std::string& column_name, RowId parent_row_id,
+                              const std::string& text) {
+    add_jet4_complex_item(context, table_index, column_name, parent_row_id, Value{}, nullptr, &text);
+}
+
+Value current_local_datetime() {
+    const auto now = std::chrono::system_clock::now();
+    const auto seconds = std::chrono::duration_cast<std::chrono::seconds>(now.time_since_epoch()).count();
+    const std::time_t local = static_cast<std::time_t>(seconds);
+    std::tm broken{};
+    localtime_r(&local, &broken);
+    char buffer[32];
+    std::strftime(buffer, sizeof(buffer), "%Y-%m-%dT%H:%M", &broken);
+    return DateTimeValue{std::string(buffer)};
+}
+
+void add_jet4_complex_item(Jet4WriteContext& context, std::size_t table_index,
+                           const std::string& column_name, RowId parent_row_id, const Value& value,
+                           const AttachmentPayload* attachment, const std::string* version_text) {
     const auto& parent_table = context.schema.tables.at(table_index);
     if (!context.writable) {
         unsupported_table_write(context.file, parent_table.name,
@@ -3911,10 +3941,17 @@ void add_jet4_complex_value(Jet4WriteContext& context,
         unsupported_table_write(file, parent_table.name, "Named column is not a complex column");
     }
     const auto& reference = parent_columns.at(parent_column->column_number).complex_column_reference;
-    if (!reference || reference->type != ComplexColumnType::multi_value || !reference->flat_table_name ||
+    const bool is_attachment = attachment != nullptr;
+    const bool is_version = version_text != nullptr;
+    const auto expected_type = is_attachment ? ComplexColumnType::attachment
+                              : is_version  ? ComplexColumnType::version_history
+                                            : ComplexColumnType::multi_value;
+    if (!reference || reference->type != expected_type || !reference->flat_table_name ||
         !reference->primary_key_column_name || !reference->foreign_key_column_name) {
         unsupported_table_write(file, parent_table.name,
-                                "Complex value creation currently supports resolved multi-value columns only");
+                                is_attachment ? "Attachment creation requires a resolved attachment column"
+                                : is_version   ? "Version creation requires a resolved version-history column"
+                                               : "Multi-value creation requires a resolved multi-value column");
     }
     const auto flat_position = std::find_if(context.schema.tables.begin(), context.schema.tables.end(),
                                             [&](const auto& table) {
@@ -3984,27 +4021,89 @@ void add_jet4_complex_value(Jet4WriteContext& context,
         }
         flat_row[static_cast<std::size_t>(flat_pk - flat_table.definition.columns.begin())] = next_key + 1;
     }
-    // The scalar item lives in the flat table's value column: the one column that is neither the
-    // foreign key, the AutoNumber primary key, nor a key column of the composite index.
     const auto flat_pk_position = static_cast<std::size_t>(flat_pk - flat_table.definition.columns.begin());
     const auto flat_fk_position = static_cast<std::size_t>(flat_fk - flat_table.definition.columns.begin());
-    const auto value_position = [&]() -> std::optional<std::size_t> {
+    if (is_attachment) {
+        // Attachment columns: FileData (OLE wrapper), FileName, FileType, FileTimeStamp, FileURL,
+        // FileFlags. Column roles follow the same name/type rules as the reader.
+        const auto column_position = [&](std::string_view name) -> std::optional<std::size_t> {
+            for (std::size_t i = 0; i < flat_table.definition.columns.size(); ++i) {
+                if (ascii_equal_ignore_case(flat_table.definition.columns[i].name, name)) {
+                    return i;
+                }
+            }
+            return std::nullopt;
+        };
+        const auto data_pos = column_position("FileData");
+        const auto name_pos = column_position("FileName");
+        const auto type_pos = column_position("FileType");
+        const auto time_pos = column_position("FileTimeStamp");
+        if (!data_pos || !name_pos) {
+            unsupported_table_write(file, parent_table.name,
+                                    "Attachment flat table is missing its FileData or FileName column");
+        }
+        // OLE wrapper: 4-byte type 0 (raw), 4-byte length, then [4-byte content header length][file].
+        std::vector<std::uint8_t> wrapped(8, 0);
+        const auto inner_size = static_cast<std::uint32_t>(attachment->data.size());
+        std::vector<std::uint8_t> inner{4, 0, 0, 0};  // content header length = 4
+        inner.insert(inner.end(), attachment->data.begin(), attachment->data.end());
+        write_u32(wrapped, 0, 0);
+        write_u32(wrapped, 4, static_cast<std::uint32_t>(inner.size()));
+        wrapped.insert(wrapped.end(), inner.begin(), inner.end());
+        flat_row[*data_pos] = BlobValue{std::move(wrapped)};
+        flat_row[*name_pos] = attachment->file_name;
+        if (type_pos) {
+            const auto dot = attachment->file_name.rfind('.');
+            flat_row[*type_pos] = dot == std::string::npos ? std::string{}
+                                                           : attachment->file_name.substr(dot + 1);
+        }
+        if (time_pos) {
+            flat_row[*time_pos] = current_local_datetime();
+        }
+    } else if (is_version) {
+        // Version history: a MEMO column holds the text and a SHORT_DATE_TIME column the time.
+        std::optional<std::size_t> value_pos;
+        std::optional<std::size_t> modified_pos;
         for (std::size_t i = 0; i < flat_table.definition.columns.size(); ++i) {
             if (i == flat_pk_position || i == flat_fk_position) {
                 continue;
             }
-            const auto& candidate = flat_table.definition.columns[i];
-            if (candidate.type == 0x0a || candidate.type == 0x0c) {
-                return i;
+            const auto type = flat_table.definition.columns[i].type;
+            if (!value_pos && type == 0x0c) {
+                value_pos = i;
+            } else if (!modified_pos && type == 0x08) {
+                modified_pos = i;
             }
         }
-        return std::nullopt;
-    }();
-    if (!value_position) {
-        unsupported_table_write(file, parent_table.name,
-                                "Complex flat table has no TEXT value column for the item");
+        if (!value_pos) {
+            unsupported_table_write(file, parent_table.name,
+                                    "Version-history flat table is missing its MEMO value column");
+        }
+        flat_row[*value_pos] = MemoValue{*version_text, {}};
+        if (modified_pos) {
+            flat_row[*modified_pos] = current_local_datetime();
+        }
+    } else {
+        // The scalar item lives in the flat table's value column: the one column that is neither
+        // the foreign key, the AutoNumber primary key, nor a key column of the composite index.
+        const auto value_position = [&]() -> std::optional<std::size_t> {
+            for (std::size_t i = 0; i < flat_table.definition.columns.size(); ++i) {
+                if (i == flat_pk_position || i == flat_fk_position) {
+                    continue;
+                }
+                const auto& candidate = flat_table.definition.columns[i];
+                if (candidate.type == 0x0a || candidate.type == 0x0c) {
+                    return i;
+                }
+            }
+            return std::nullopt;
+        }();
+        if (!value_position) {
+            unsupported_table_write(file, parent_table.name,
+                                    "Complex flat table has no TEXT value column for the item");
+        }
+        flat_row[*value_position] = value;
     }
-    flat_row[*value_position] = value;
     // The primary key column is an AutoNumber; leaving it NULL lets append assign the next value.
     // The flat table is a hidden (f_ prefixed) table; append through the catalog path that permits
     // non-user tables.

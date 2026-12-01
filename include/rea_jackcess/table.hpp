@@ -385,6 +385,26 @@ public:
     // @param value the item's scalar value.
     void add_complex_value(std::string_view column_name, RowId parent_row_id, const Value& value);
 
+    // Adds one attachment to an attachment complex column on a writable local ACE table, matching
+    // Jackcess ComplexValueForeignKey.addAttachment(byte[]): the file bytes are stored in an OLE
+    // wrapper in a flat-table row, with the file name/type recorded. The parent row's complex
+    // column gets a foreign key (existing or new). Throws unsupported_operation for a non-attachment
+    // column or a read-only handle.
+    // @param column_name attachment column (case-insensitive).
+    // @param parent_row_id the row whose cell grows.
+    // @param file_name original file name (its extension becomes FileType).
+    // @param file_data raw file bytes.
+    void add_attachment(std::string_view column_name, RowId parent_row_id, std::string file_name,
+                        std::vector<std::uint8_t> file_data);
+
+    // Appends one version to a version-history complex column on a writable local ACE table,
+    // matching Jackcess ComplexValueForeignKey.addVersion(String): the text and the current time
+    // are stored in a flat-table row and the parent row gets a foreign key.
+    // @param column_name version-history column (case-insensitive).
+    // @param parent_row_id the row whose history grows.
+    // @param text the recorded value at this revision.
+    void add_version(std::string_view column_name, RowId parent_row_id, std::string text);
+
     // Appends one column to a writable local Jet4/ACE table definition, matching Jackcess
     // TableUpdater.addColumn: the column definition and name are added and the table header counts
     // are bumped. Existing rows are not rewritten, so the new column reads as NULL in them.

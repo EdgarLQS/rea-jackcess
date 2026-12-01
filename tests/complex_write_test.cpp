@@ -20,6 +20,8 @@ using rea_jackcess::Database;
 using rea_jackcess::DatabaseError;
 using rea_jackcess::DatabaseErrorCode;
 using rea_jackcess::DatabaseOpenMode;
+using rea_jackcess::AttachmentValue;
+using rea_jackcess::VersionHistoryValue;
 using rea_jackcess::MultiValueItem;
 using rea_jackcess::RowCursor;
 using rea_jackcess::Table;
@@ -61,6 +63,103 @@ std::vector<std::string> multi_value_strings(Table& table, std::string_view colu
         }
     }
     return result;
+}
+
+std::vector<AttachmentValue> attachments(Table& table, std::string_view column,
+                                         rea_jackcess::RowId row_id) {
+    std::vector<AttachmentValue> result;
+    for (const auto& value : table.complex_values(column, row_id)) {
+        if (const auto* item = std::get_if<AttachmentValue>(&value.value)) {
+            result.push_back(*item);
+        }
+    }
+    return result;
+}
+
+void test_add_attachment(const std::filesystem::path& source) {
+    TemporaryDirectory directory;
+    const auto path = directory.file("complex-attach.accdb");
+    std::filesystem::copy_file(source, path, std::filesystem::copy_options::overwrite_existing);
+    {
+        auto database = Database::open(path, DatabaseOpenMode::read_write);
+        std::optional<Table> parent_handle;
+        for (auto table : database.tables()) {
+            if (table.name() == "Table1") {
+                parent_handle = table;
+            }
+        }
+        check(parent_handle.has_value(), "the sample has no Table1");
+        auto& parent = *parent_handle;
+        auto cursor = parent.rows();
+        const auto row = cursor.next();
+        check(row.has_value(), "the sample has no parent row");
+        const auto before = attachments(parent, "attach-data", row->id()).size();
+        parent.add_attachment("attach-data", row->id(), "poem.txt",
+                              std::vector<std::uint8_t>{'h', 'e', 'l', 'l', 'o'});
+        const auto after = attachments(parent, "attach-data", row->id());
+        check(after.size() == before + 1, "add_attachment did not add one attachment");
+    }
+    {
+        auto database = Database::open(path);
+        std::optional<Table> parent_handle;
+        for (auto table : database.tables()) {
+            if (table.name() == "Table1") {
+                parent_handle = table;
+            }
+        }
+        auto cursor = parent_handle->rows();
+        const auto row = cursor.next();
+        bool found = false;
+        for (const auto& att : attachments(*parent_handle, "attach-data", row->id())) {
+            if (att.file_name == std::optional<std::string>{"poem.txt"} &&
+                att.file_type == std::optional<std::string>{"txt"} && att.file_data &&
+                *att.file_data == std::vector<std::uint8_t>({'h', 'e', 'l', 'l', 'o'})) {
+                found = true;
+            }
+        }
+        check(found, "the added attachment did not survive reopen with name/type/data");
+    }
+}
+
+void test_add_version(const std::filesystem::path& source) {
+    TemporaryDirectory directory;
+    const auto path = directory.file("complex-version.accdb");
+    std::filesystem::copy_file(source, path, std::filesystem::copy_options::overwrite_existing);
+    const std::string column = "VersionHistory_F5F8918F-0A3F-4DA9-AE71-184EE5012880";
+    {
+        auto database = Database::open(path, DatabaseOpenMode::read_write);
+        std::optional<Table> parent_handle;
+        for (auto table : database.tables()) {
+            if (table.name() == "Table1") {
+                parent_handle = table;
+            }
+        }
+        check(parent_handle.has_value(), "the sample has no Table1");
+        auto cursor = parent_handle->rows();
+        const auto row = cursor.next();
+        const auto before = parent_handle->complex_values(column, row->id()).size();
+        parent_handle->add_version(column, row->id(), std::string("rev-A"));
+        check(parent_handle->complex_values(column, row->id()).size() == before + 1,
+              "add_version did not add one version");
+    }
+    auto database = Database::open(path);
+    std::optional<Table> parent_handle;
+    for (auto table : database.tables()) {
+        if (table.name() == "Table1") {
+            parent_handle = table;
+        }
+    }
+    auto cursor = parent_handle->rows();
+    const auto row = cursor.next();
+    bool found = false;
+    for (const auto& value : parent_handle->complex_values(column, row->id())) {
+        if (const auto* item = std::get_if<VersionHistoryValue>(&value.value)) {
+            if (item->value == std::optional<std::string>{"rev-A"} && !std::holds_alternative<std::monostate>(item->modified_at)) {
+                found = true;
+            }
+        }
+    }
+    check(found, "the added version did not survive reopen with its text and timestamp");
 }
 
 void test_add_multi_value(const std::filesystem::path& source) {
@@ -128,6 +227,8 @@ int main(int argc, char** argv) {
     }
     try {
         test_add_multi_value(argv[1]);
+        test_add_attachment(argv[1]);
+        test_add_version(argv[1]);
         std::cout << "complex write tests passed\n";
         return 0;
     } catch (const std::exception& error) {

@@ -1955,6 +1955,36 @@ void Table::add_complex_value(std::string_view column_name, RowId parent_row_id,
     });
 }
 
+void Table::add_attachment(std::string_view column_name, RowId parent_row_id, std::string file_name,
+                           std::vector<std::uint8_t> file_data) {
+    const auto& state = checked_state(state_);
+    auto& database = *state.database;
+    detail::Jet4WriteContext context{database.file, database.schema, database.writable,
+                                     database.write_state_valid, database.write_mutex};
+    context.columns = &database.columns;
+    context.column_validators = &database.column_validators;
+    context.allow_auto_number_insert = &database.allow_auto_number_insert;
+    detail::AttachmentPayload attachment{std::move(file_name), std::move(file_data)};
+    detail::run_jet4_write_operation(context, [&] {
+        detail::add_jet4_complex_value(context, state.schema_index, std::string(column_name),
+                                       parent_row_id, Value{}, &attachment);
+    });
+}
+
+void Table::add_version(std::string_view column_name, RowId parent_row_id, std::string text) {
+    const auto& state = checked_state(state_);
+    auto& database = *state.database;
+    detail::Jet4WriteContext context{database.file, database.schema, database.writable,
+                                     database.write_state_valid, database.write_mutex};
+    context.columns = &database.columns;
+    context.column_validators = &database.column_validators;
+    context.allow_auto_number_insert = &database.allow_auto_number_insert;
+    detail::run_jet4_write_operation(context, [&] {
+        detail::add_jet4_complex_version(context, state.schema_index, std::string(column_name),
+                                         parent_row_id, text);
+    });
+}
+
 void Table::add_column(const ColumnBuilder& column) {
     const auto& state = checked_state(state_);
     auto& database = *state.database;
