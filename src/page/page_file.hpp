@@ -47,6 +47,9 @@ public:
     bool encoded() const noexcept { return encoded_; }
     // True when a caller-supplied codec decodes pages 1 and above for this handle.
     bool has_codec() const noexcept { return static_cast<bool>(codec_); }
+    // The installed codec, or null when the handle reads raw pages. Passed to a writer so writes to
+    // an encoded database are encoded.
+    const std::shared_ptr<PageCodec>& page_codec() const noexcept { return codec_; }
     // Rejects an encoded file that has no codec. This file type stays a raw accessor, so the
     // decision to demand a codec belongs to the handle that reads catalog and row pages.
     void require_decodable() const;

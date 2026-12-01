@@ -131,7 +131,15 @@ public:
             page[index] ^= scramble_key;
         }
     }
+    // XOR is its own inverse, so encoding is identical to decoding.
+    void encode_page(std::uint8_t* page, std::size_t size, std::uint64_t page_number) override {
+        ++encoded_pages;
+        for (std::size_t index = 0; index < size; ++index) {
+            page[index] ^= scramble_key;
+        }
+    }
 
+    std::size_t encoded_pages = 0;
     std::vector<std::uint64_t> pages;
     std::vector<std::size_t> sizes;
 };

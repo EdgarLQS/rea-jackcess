@@ -12,6 +12,26 @@ ColumnBuilder& ColumnBuilder::with_text_sort_order(std::uint16_t lcid, std::int8
     return *this;
 }
 
+ColumnBuilder& ColumnBuilder::with_precision(std::uint8_t precision) noexcept {
+    precision_ = precision;
+    return *this;
+}
+
+ColumnBuilder& ColumnBuilder::with_scale(std::uint8_t scale) noexcept {
+    scale_ = scale;
+    return *this;
+}
+
+ColumnBuilder& ColumnBuilder::with_auto_number(bool enabled) noexcept {
+    auto_number_ = enabled;
+    return *this;
+}
+
+ColumnBuilder& ColumnBuilder::with_length(std::uint16_t length) noexcept {
+    length_ = length;
+    return *this;
+}
+
 const std::string& ColumnBuilder::name() const noexcept {
     return name_;
 }
@@ -22,6 +42,22 @@ DataType ColumnBuilder::type() const noexcept {
 
 const std::optional<TextSortOrder>& ColumnBuilder::text_sort_order() const noexcept {
     return text_sort_order_;
+}
+
+const std::optional<std::uint8_t>& ColumnBuilder::precision() const noexcept {
+    return precision_;
+}
+
+const std::optional<std::uint8_t>& ColumnBuilder::scale() const noexcept {
+    return scale_;
+}
+
+bool ColumnBuilder::auto_number() const noexcept {
+    return auto_number_;
+}
+
+const std::optional<std::uint16_t>& ColumnBuilder::length() const noexcept {
+    return length_;
 }
 
 TableBuilder::TableBuilder(std::string name) : name_(std::move(name)) {}

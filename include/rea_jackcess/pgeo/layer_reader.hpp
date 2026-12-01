@@ -98,6 +98,14 @@ public:
     // @throws DatabaseError (unsupported_operation) when no layer has that name.
     LayerReader open_layer(std::string_view name) const;
 
+    // Clones this PGeo database to `target` as an independent copy: the file bytes are copied
+    // verbatim (so the GDB catalog, layer tables, SHAPE payloads and spatial index relationships
+    // are preserved), then the copy is reopened and its layer list is verified against this one.
+    // The target must not exist. Throws DatabaseError (io_error) on copy failure and
+    // corrupted_file when the reopened copy's layers differ.
+    // @param target destination file path.
+    void clone_to(const std::filesystem::path& target) const;
+
 private:
     Dataset(Database database, std::vector<LayerInfo> layers);
 

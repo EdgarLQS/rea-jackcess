@@ -4,11 +4,13 @@
 #include "jet4_index_entry.hpp"
 #include "jet4_variable_type.hpp"
 
+#include "../format/jet_format.hpp"
 #include "../util/little_endian.hpp"
 #include "../catalog/row_reader.hpp"
 #include "../catalog/system_catalog.hpp"
 #include "../catalog/table_definition.hpp"
 #include "../catalog/usage_map.hpp"
+#include "../page/data_page.hpp"
 #include "../page/page_file.hpp"
 #include "../page/page_types.hpp"
 #include "../page/page_writer.hpp"
@@ -21,6 +23,7 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <map>
 #include <optional>
 #include <set>
 #include <string>
@@ -34,14 +37,13 @@ namespace {
 constexpr std::uint64_t table_definition_header_size = 63;
 constexpr std::uint64_t column_definition_size = 25;
 constexpr std::uint64_t table_definition_trailer_size = 2;
+constexpr std::uint64_t data_page_table_definition_offset = 4;
 constexpr std::uint64_t data_page_row_count_offset = 12;
 constexpr std::uint64_t data_page_row_directory_offset = 14;
 constexpr std::uint64_t index_table_definition_offset = 4;
-constexpr std::uint64_t index_prefix_length_offset = 24;
 constexpr std::uint64_t index_entry_mask_offset = 27;
 constexpr std::uint64_t index_entry_mask_size = 453;
 constexpr std::uint64_t index_entry_data_offset = index_entry_mask_offset + index_entry_mask_size;
-constexpr std::uint64_t index_leaf_trailer_size = 4;
 constexpr std::uint32_t table_definition_magic = 0x659;
 constexpr std::uint32_t physical_index_magic = 1923;
 constexpr std::uint64_t physical_index_block_size = 52;
@@ -128,7 +130,9 @@ void validate_name(const std::filesystem::path& path,
     }
 }
 
-void validate_table_builder(const std::filesystem::path& path, const TableBuilder& table) {
+void validate_table_builder(const std::filesystem::path& path,
+                            const TableBuilder& table,
+                            EngineVersion engine) {
     validate_name(path,
                   table.name(),
                   "Table names currently support 1-64 ASCII letters, digits, spaces, and underscores");
@@ -148,11 +152,30 @@ void validate_table_builder(const std::filesystem::path& path, const TableBuilde
         if (jet4_fixed_type(column.type()) == nullptr && jet4_variable_type(column.type()) == nullptr &&
             !jet4_is_boolean_type(column.type())) {
             unsupported_operation(path,
-                                 "Initial Jet4 table creation currently supports BOOLEAN, BYTE, SHORT, LONG, MONEY, SINGLE, DOUBLE, SHORT_DATE_TIME, GUID, TEXT, BINARY, MEMO, and OLE columns only");
+                                 "Initial table creation supports BOOLEAN, BYTE, SHORT, LONG, MONEY, SINGLE, DOUBLE, SHORT_DATE_TIME, GUID, TEXT, BINARY, MEMO, OLE, LONG LONG, EXT_DATE_TIME, and BIG_BINARY columns only");
         }
         if (column.text_sort_order() && column.type() != DataType::text &&
             column.type() != DataType::memo) {
             unsupported_operation(path, "A text sort order can only be set on TEXT or MEMO columns");
+        }
+        if ((column.precision() || column.scale()) && column.type() != DataType::numeric) {
+            unsupported_operation(path, "A precision or scale can only be set on a NUMERIC column");
+        }
+        if (column.type() == DataType::numeric) {
+            const auto precision = column.precision().value_or(18);
+            const auto scale = column.scale().value_or(0);
+            if (precision < 1 || precision > 28) {
+                unsupported_operation(path, "A NUMERIC precision must be between 1 and 28");
+            }
+            if (scale > 28) {
+                unsupported_operation(path, "A NUMERIC scale must be between 0 and 28");
+            }
+        }
+        if (column.type() == DataType::int64 && engine == EngineVersion::jet4) {
+            unsupported_operation(path, "LONG LONG columns are ACE-only and cannot be created in a Jet4 V2000/V2003 file");
+        }
+        if (column.auto_number() && column.type() != DataType::int32) {
+            unsupported_operation(path, "Only LONG columns can be AutoNumber columns");
         }
         if (std::any_of(names.begin(), names.end(), [&](std::string_view previous) {
                 return equals_ascii_case_insensitive(previous, column.name());
@@ -202,6 +225,12 @@ void validate_table_builder(const std::filesystem::path& path, const TableBuilde
             if (column->type() == DataType::ole) {
                 unsupported_operation(path, "Jet4 cannot index OLE columns");
             }
+            if (column->type() == DataType::numeric) {
+                unsupported_operation(path, "Jet4 NUMERIC index keys are not yet writable");
+            }
+            if (column->type() == DataType::int64) {
+                unsupported_operation(path, "LONG LONG index keys are not yet writable");
+            }
             if (column->type() == DataType::text || column->type() == DataType::memo) {
                 const auto requested_order = column->text_sort_order().value_or(TextSortOrder{1033, 0});
                 const Jet4TextSortOrder stored_order{
@@ -238,164 +267,15 @@ std::vector<std::uint8_t> encode_int32_index_key(std::int32_t value) {
     return key;
 }
 
-std::array<std::uint8_t, 2> ascii_legacy_index_code(char value) {
-    static constexpr std::array<std::uint8_t, 26> letter_codes{
-        0x4a, 0x4c, 0x4d, 0x4f, 0x51, 0x53, 0x55, 0x57, 0x59,
-        0x5b, 0x5c, 0x5e, 0x60, 0x62, 0x64, 0x66, 0x68, 0x69,
-        0x6b, 0x6d, 0x6f, 0x71, 0x73, 0x75, 0x76, 0x78,
-    };
-    static constexpr std::array<std::uint8_t, 10> digit_codes{
-        0x36, 0x38, 0x3a, 0x3c, 0x3e, 0x40, 0x42, 0x44, 0x46, 0x48,
-    };
-
-    if (value >= 'A' && value <= 'Z') {
-        return {letter_codes[static_cast<std::size_t>(value - 'A')], 0};
-    }
-    if (value >= 'a' && value <= 'z') {
-        return {letter_codes[static_cast<std::size_t>(value - 'a')], 0};
-    }
-    if (value >= '0' && value <= '9') {
-        return {digit_codes[static_cast<std::size_t>(value - '0')], 0};
-    }
-    if (value == ' ') {
-        return {0x07, 0};
-    }
-    if (value == '_') {
-        return {0x2b, 0x03};
-    }
-    return {0, 0};
-}
-
 std::vector<std::uint8_t> encode_parent_name_index_key(std::int32_t parent_id,
-                                                      std::string_view table_name) {
+                                                      std::string_view table_name,
+                                                      const ColumnDefinition& name_column) {
     auto key = encode_int32_index_key(parent_id);
-    key.push_back(0x7f);
-    for (char character : table_name) {
-        const auto code = ascii_legacy_index_code(character);
-        key.push_back(code[0]);
-        if (code[1] != 0) {
-            key.push_back(code[1]);
-        }
-    }
-    key.push_back(0x01);
-    key.push_back(0x00);
+    // The MSysObjects.Name column uses General Legacy in Jet4 and General in ACE; encode the key
+    // with the column's own collation so Jackcess' catalog lookup finds the new object.
+    const auto name_key = encode_jet4_index_key(name_column, Value{std::string(table_name)}, false);
+    key.insert(key.end(), name_key.begin(), name_key.end());
     return key;
-}
-
-struct IndexEntry {
-    std::vector<std::uint8_t> key;
-    std::uint32_t row_page_number;
-    std::uint8_t row_number;
-};
-
-bool index_entry_less(const IndexEntry& left, const IndexEntry& right) {
-    if (left.key != right.key) {
-        return std::lexicographical_compare(left.key.begin(), left.key.end(),
-                                            right.key.begin(), right.key.end());
-    }
-    if (left.row_page_number != right.row_page_number) {
-        return left.row_page_number < right.row_page_number;
-    }
-    return left.row_number < right.row_number;
-}
-
-std::vector<IndexEntry> read_index_entries(const PageFile& file,
-                                           std::uint64_t definition_page_number,
-                                           std::uint32_t root_page_number,
-                                           const std::vector<std::uint8_t>& page) {
-    if (page.size() != file.format().page_size || page[0] != static_cast<std::uint8_t>(PageType::index_leaf)) {
-        corrupted_file(file.path(), root_page_number, "System index root is not a Jet4 leaf page");
-    }
-    if (read_u32(page, index_table_definition_offset) != definition_page_number) {
-        corrupted_file(file.path(), root_page_number, "System index page references the wrong table definition");
-    }
-    if (read_u16(page, index_prefix_length_offset) != 0) {
-        unsupported_operation(file.path(), "System index pages with compressed key prefixes are not yet writable");
-    }
-
-    const std::uint64_t data_capacity = page.size() - index_entry_data_offset;
-    std::vector<IndexEntry> entries;
-    std::uint64_t previous_end = 0;
-    for (std::uint64_t mask_byte = 0; mask_byte < index_entry_mask_size; ++mask_byte) {
-        const std::uint8_t mask = page[index_entry_mask_offset + mask_byte];
-        for (std::uint8_t bit = 0; bit < 8; ++bit) {
-            if ((mask & static_cast<std::uint8_t>(1u << bit)) == 0) {
-                continue;
-            }
-            const std::uint64_t end = mask_byte * 8 + bit;
-            if (end <= previous_end || end > data_capacity || end - previous_end < index_leaf_trailer_size) {
-                corrupted_file(file.path(), root_page_number, "System index entry mask is outside the leaf page");
-            }
-
-            const std::uint64_t start = index_entry_data_offset + previous_end;
-            const std::uint64_t entry_size = end - previous_end;
-            const std::uint64_t key_size = entry_size - index_leaf_trailer_size;
-            const std::uint64_t row_offset = start + key_size;
-            const std::uint32_t row_page =
-                (static_cast<std::uint32_t>(page[row_offset]) << 16) |
-                (static_cast<std::uint32_t>(page[row_offset + 1]) << 8) |
-                page[row_offset + 2];
-            if (row_page == 0 || row_page >= file.page_count()) {
-                corrupted_file(file.path(), root_page_number, "System index entry has an invalid row page reference");
-            }
-
-            IndexEntry entry{
-                std::vector<std::uint8_t>(page.begin() + static_cast<std::ptrdiff_t>(start),
-                                          page.begin() + static_cast<std::ptrdiff_t>(row_offset)),
-                row_page,
-                page[row_offset + 3],
-            };
-            if (!entries.empty() && !index_entry_less(entries.back(), entry)) {
-                corrupted_file(file.path(), root_page_number, "System index entries are not strictly ordered");
-            }
-            entries.push_back(std::move(entry));
-            previous_end = end;
-        }
-    }
-
-    if (previous_end + read_u16(page, 2) != data_capacity) {
-        corrupted_file(file.path(), root_page_number, "System index free-space count is inconsistent");
-    }
-    return entries;
-}
-
-std::vector<std::uint8_t> insert_index_entry(const PageFile& file,
-                                            std::uint64_t definition_page_number,
-                                            std::uint32_t root_page_number,
-                                            std::vector<std::uint8_t> page,
-                                            IndexEntry entry) {
-    auto entries = read_index_entries(file, definition_page_number, root_page_number, page);
-    const auto position = std::lower_bound(entries.begin(), entries.end(), entry, index_entry_less);
-    if (position != entries.end() && position->key == entry.key) {
-        unsupported_operation(file.path(), "A system index already contains the new table key");
-    }
-    entries.insert(position, std::move(entry));
-
-    const std::uint64_t data_capacity = page.size() - index_entry_data_offset;
-    std::uint64_t used = 0;
-    for (const auto& current : entries) {
-        used += current.key.size() + index_leaf_trailer_size;
-    }
-    if (used > data_capacity || used >= index_entry_mask_size * 8) {
-        unsupported_operation(file.path(), "System index leaf is full; page splitting is not yet implemented");
-    }
-
-    std::fill(page.begin() + index_entry_mask_offset, page.end(), 0);
-    std::uint64_t data_offset = index_entry_data_offset;
-    std::uint64_t cumulative_end = 0;
-    for (const auto& current : entries) {
-        std::copy(current.key.begin(), current.key.end(), page.begin() + static_cast<std::ptrdiff_t>(data_offset));
-        data_offset += current.key.size();
-        page[data_offset++] = static_cast<std::uint8_t>((current.row_page_number >> 16) & 0xff);
-        page[data_offset++] = static_cast<std::uint8_t>((current.row_page_number >> 8) & 0xff);
-        page[data_offset++] = static_cast<std::uint8_t>(current.row_page_number & 0xff);
-        page[data_offset++] = current.row_number;
-        cumulative_end += current.key.size() + index_leaf_trailer_size;
-        page[index_entry_mask_offset + cumulative_end / 8] |=
-            static_cast<std::uint8_t>(1u << (cumulative_end % 8));
-    }
-    write_u16(page, 2, static_cast<std::uint16_t>(data_capacity - used));
-    return page;
 }
 
 std::size_t find_system_index(const std::filesystem::path& path,
@@ -702,7 +582,13 @@ std::vector<std::vector<std::uint8_t>> build_table_definition_pages(
             write_u16(page, column_offset + 11, sort_order->lcid);
             page[column_offset + 14] = static_cast<std::uint8_t>(sort_order->version);
         }
-        page[column_offset + 15] = boolean_column || storage != nullptr ? 0x03 : 0x02;
+        if (column.type() == DataType::numeric) {
+            page[column_offset + 11] = column.precision().value_or(18);
+            page[column_offset + 12] = column.scale().value_or(0);
+        }
+        page[column_offset + 15] = static_cast<std::uint8_t>(
+            (boolean_column || storage != nullptr ? 0x03 : 0x02) |
+            (column.auto_number() ? 0x04 : 0x00));
         page[column_offset + 16] = 0;
         write_u32(page, column_offset + 17, 0);
         write_u16(page,
@@ -891,15 +777,21 @@ std::vector<std::uint8_t> build_usage_map_page(const std::filesystem::path& path
     return page;
 }
 
-std::vector<std::uint8_t> append_system_catalog_row(const std::filesystem::path& path,
+struct AppendedSystemCatalogRow {
+    std::uint64_t page_number;
+    std::uint8_t row_number;
+    std::vector<std::uint8_t> page;
+    bool new_page;
+};
+
+AppendedSystemCatalogRow append_system_catalog_row(const std::filesystem::path& path,
                                                    const PageFile& file,
                                                    const TableDefinition& system_definition,
                                                    const std::vector<SystemCatalogObject>& objects,
                                                    std::int32_t object_id,
                                                    std::int32_t parent_id,
                                                    std::string_view table_name,
-                                                   std::uint32_t& row_page_number,
-                                                   std::uint8_t& row_number) {
+                                                   std::uint64_t new_page_number) {
     const auto owner = read_database_owner(file, system_definition, objects);
     const auto timestamp = database_timestamp_bytes();
     const auto row = build_system_catalog_row(path,
@@ -920,7 +812,8 @@ std::vector<std::uint8_t> append_system_catalog_row(const std::filesystem::path&
         if (count >= 255) {
             continue;
         }
-        const std::uint64_t directory_end = data_page_row_directory_offset + static_cast<std::uint64_t>(count + 1) * 2;
+        const std::uint64_t directory_end =
+            data_page_row_directory_offset + static_cast<std::uint64_t>(count + 1) * 2;
         const std::uint16_t last_row_start = count == 0
                                                  ? static_cast<std::uint16_t>(page.size())
                                                  : static_cast<std::uint16_t>(read_u16(
@@ -939,12 +832,141 @@ std::vector<std::uint8_t> append_system_catalog_row(const std::filesystem::path&
                   start_offset);
         write_u16(updated, data_page_row_count_offset, static_cast<std::uint16_t>(count + 1));
         write_u16(updated, 2, static_cast<std::uint16_t>(start_offset - directory_end));
-        row_page_number = static_cast<std::uint32_t>(page_number);
-        row_number = static_cast<std::uint8_t>(count);
-        return updated;
+        return {page_number, static_cast<std::uint8_t>(count), std::move(updated), false};
     }
 
-    unsupported_operation(path, "MSysObjects has no data page with room for another row; page allocation is pending");
+    if (new_page_number >= 0x1000000 || row.size() + data_page_row_directory_offset + 2 > file.format().page_size) {
+        unsupported_operation(path, "MSysObjects catalog row cannot fit on a new Jet4 data page");
+    }
+    std::vector<std::uint8_t> new_page(file.format().page_size, 0);
+    new_page[0] = static_cast<std::uint8_t>(PageType::data);
+    new_page[1] = 0x01;
+    write_u32(new_page, data_page_table_definition_offset, 2);
+    write_u16(new_page, data_page_row_count_offset, 0);
+    const auto row_start = static_cast<std::uint16_t>(new_page.size() - row.size());
+    std::copy(row.begin(), row.end(), new_page.begin() + row_start);
+    write_u16(new_page, data_page_row_directory_offset, row_start);
+    write_u16(new_page, data_page_row_count_offset, 1);
+    write_u16(new_page, 2, static_cast<std::uint16_t>(row_start - data_page_row_directory_offset - 2));
+    return {new_page_number, 0, std::move(new_page), true};
+}
+
+void add_system_owned_page(
+    const std::filesystem::path& path,
+    const PageFile& file,
+    const UsageMapReference& reference,
+    std::map<std::uint64_t, std::vector<std::uint8_t>>& page_updates,
+    std::vector<std::pair<std::uint64_t, std::vector<std::uint8_t>>>& appended_system_pages,
+    std::uint64_t& next_new_page_number,
+    std::uint64_t page_number) {
+    auto [update, inserted] = page_updates.try_emplace(reference.page_number);
+    if (inserted) {
+        update->second = file.read_page(reference.page_number);
+    }
+    auto& page = update->second;
+    const auto parsed = parse_data_page(file, reference.page_number, page);
+    if (reference.row_number >= parsed.rows.size()) {
+        corrupted_file(path, reference.page_number, "MSysObjects owned-page map row is outside its page");
+    }
+    const auto& declaration = parsed.rows[reference.row_number];
+    if (declaration.deleted || declaration.overflow || declaration.bytes.size() < 5 ||
+        (declaration.bytes[0] != 0 && declaration.bytes[0] != 1)) {
+        unsupported_operation(path, "MSysObjects owned-page map has an unsupported representation");
+    }
+    auto bytes = declaration.bytes;
+    const std::uint64_t bitmap_offset = 4;
+    const std::uint64_t pages_per_bitmap = (file.format().page_size - bitmap_offset) * 8;
+    const std::uint64_t slots = (bytes.size() - 1) / 4;
+    const auto add_reference_bit = [&](std::uint64_t owned_page_number) {
+        const std::uint64_t slot = owned_page_number / pages_per_bitmap;
+        if (slot >= slots) {
+            unsupported_operation(path, "MSysObjects owned-page map has no reference slot for this page");
+        }
+        const std::uint64_t pointer = 1 + slot * 4;
+        std::uint32_t bitmap_page_number = read_u32(bytes, pointer);
+        if (bitmap_page_number == 0) {
+            if (next_new_page_number >= 0x1000000) {
+                unsupported_operation(path, "MSysObjects usage bitmap exceeds the three-byte page limit");
+            }
+            bitmap_page_number = static_cast<std::uint32_t>(next_new_page_number++);
+            write_u32(bytes, pointer, bitmap_page_number);
+            std::vector<std::uint8_t> bitmap(file.format().page_size, 0);
+            bitmap[0] = static_cast<std::uint8_t>(PageType::usage_map);
+            bitmap[1] = 1;
+            auto [bitmap_update, bitmap_inserted] =
+                page_updates.emplace(bitmap_page_number, std::move(bitmap));
+            if (!bitmap_inserted) {
+                corrupted_file(path, bitmap_page_number,
+                               "New MSysObjects usage bitmap page is already staged");
+            }
+            appended_system_pages.emplace_back(bitmap_page_number, bitmap_update->second);
+        }
+        if (bitmap_page_number >= file.page_count() && page_updates.find(bitmap_page_number) == page_updates.end()) {
+            corrupted_file(path, reference.page_number,
+                           "MSysObjects owned-page map references an unstaged bitmap outside the database");
+        }
+        auto [bitmap_update, bitmap_inserted] = page_updates.try_emplace(bitmap_page_number);
+        if (bitmap_inserted) {
+            bitmap_update->second = file.read_page(bitmap_page_number);
+        }
+        auto& bitmap = bitmap_update->second;
+        if (bitmap.size() != file.format().page_size ||
+            bitmap[0] != static_cast<std::uint8_t>(PageType::usage_map)) {
+            corrupted_file(path, bitmap_page_number,
+                           "MSysObjects owned-page bitmap has an invalid page type");
+        }
+        const std::uint64_t bit = owned_page_number % pages_per_bitmap;
+        auto& byte = bitmap[bitmap_offset + bit / 8];
+        const auto mask = static_cast<std::uint8_t>(1u << (bit % 8));
+        if ((byte & mask) != 0) {
+            corrupted_file(path, reference.page_number, "New MSysObjects page is already owned");
+        }
+        byte |= mask;
+        const auto appended_page = std::find_if(appended_system_pages.begin(),
+                                                appended_system_pages.end(),
+                                                [&](const auto& appended) {
+                                                    return appended.first == bitmap_page_number;
+                                                });
+        if (appended_page != appended_system_pages.end()) {
+            appended_page->second = bitmap;
+        }
+    };
+
+    if (bytes[0] == 0) {
+        if (bytes.size() < 5) {
+            corrupted_file(path, reference.page_number, "Inline MSysObjects owned-page map is truncated");
+        }
+        const std::uint64_t first_page = read_u32(bytes, 1);
+        const std::uint64_t capacity = (bytes.size() - 5) * 8;
+        if (page_number >= first_page && page_number - first_page < capacity) {
+            const std::uint64_t bit = page_number - first_page;
+            auto& byte = bytes[5 + bit / 8];
+            const auto mask = static_cast<std::uint8_t>(1u << (bit % 8));
+            if ((byte & mask) != 0) {
+                corrupted_file(path, reference.page_number, "New MSysObjects page is already owned");
+            }
+            byte |= mask;
+        } else {
+            std::set<std::uint64_t> owned_pages;
+            for (std::uint64_t byte_index = 0; byte_index < bytes.size() - 5; ++byte_index) {
+                for (std::uint8_t bit = 0; bit < 8; ++bit) {
+                    if ((bytes[5 + byte_index] & static_cast<std::uint8_t>(1u << bit)) != 0) {
+                        owned_pages.insert(first_page + byte_index * 8 + bit);
+                    }
+                }
+            }
+            owned_pages.insert(page_number);
+            std::fill(bytes.begin(), bytes.end(), 0);
+            bytes[0] = 1;
+            for (const auto owned_page_number : owned_pages) {
+                add_reference_bit(owned_page_number);
+            }
+        }
+    } else {
+        bytes[0] = 1;
+        add_reference_bit(page_number);
+    }
+    std::copy(bytes.begin(), bytes.end(), page.begin() + declaration.start_offset);
 }
 
 struct NamedIndex {
@@ -966,28 +988,33 @@ NamedIndex find_named_index(const std::filesystem::path& path,
 }
 
 void create_jet4_table(const std::filesystem::path& path,
-                       DatabaseFormat format,
-                       const TableBuilder& table) {
-    validate_table_builder(path, table);
-    if (format != DatabaseFormat::v2000 && format != DatabaseFormat::v2003) {
-        unsupported_operation(path, "Initial table schema creation currently supports Jet4 V2000 and V2003 files only");
+                       EngineVersion engine,
+                       const TableBuilder& table,
+                       PageWriteUndo* undo) {
+    validate_table_builder(path, table, engine);
+    if (!has_jet4_page_layout(engine)) {
+        unsupported_operation(path, "Table schema creation currently supports Jet4/ACE files only");
     }
 
-    std::vector<std::pair<std::uint64_t, std::vector<std::uint8_t>>> page_updates;
+    std::map<std::uint64_t, std::vector<std::uint8_t>> page_updates;
     GlobalUsagePageUpdates global_updates;
     std::vector<std::uint64_t> global_bitmap_pages;
+    std::vector<std::pair<std::uint64_t, std::vector<std::uint8_t>>> appended_system_pages;
     std::vector<std::vector<std::uint8_t>> table_definition_pages;
     std::vector<std::uint8_t> usage_map_page;
     std::vector<std::uint32_t> index_root_pages;
+    std::optional<std::pair<std::uint64_t, std::vector<std::uint8_t>>> appended_system_catalog_page;
     std::uint64_t expected_page_count = 0;
     std::uint64_t table_definition_page_number = 0;
     std::uint64_t usage_map_page_number = 0;
     std::uint64_t first_continuation_page_number = 0;
+    std::uint64_t next_new_system_page_number = 0;
 
     {
         const PageFile file = PageFile::open(path);
-        if (file.format().version != EngineVersion::jet4 || file.format().page_size != 4096) {
-            unsupported_operation(path, "Table schema creation requires a Jet4 4 KB page database");
+        if (!has_jet4_page_layout(file.format().version) || file.format().page_size != 4096 ||
+            file.format().version != engine) {
+            unsupported_operation(path, "Table schema creation requires a Jet4 or ACE 4 KB page database");
         }
         expected_page_count = file.page_count();
         const std::uint64_t continuation_count =
@@ -1024,61 +1051,133 @@ void create_jet4_table(const std::filesystem::path& path,
             unsupported_operation(path, "Jet4 table definition page cannot be represented as an object ID");
         }
 
-        std::uint32_t catalog_row_page_number = 0;
-        std::uint8_t catalog_row_number = 0;
-        auto catalog_data_page = append_system_catalog_row(path,
-                                                           file,
-                                                           system_definition,
-                                                           objects,
-                                                           static_cast<std::int32_t>(table_definition_page_number),
-                                                           *parent->id,
-                                                           table.name(),
-                                                           catalog_row_page_number,
-                                                           catalog_row_number);
-        page_updates.emplace_back(catalog_row_page_number, std::move(catalog_data_page));
-
-        auto updated_system_definition = file.read_page(2);
+        auto catalog_row = append_system_catalog_row(
+            path,
+            file,
+            system_definition,
+            objects,
+            static_cast<std::int32_t>(table_definition_page_number),
+            *parent->id,
+            table.name(),
+            expected_page_count + new_page_count);
+        const auto catalog_row_page_number = static_cast<std::uint32_t>(catalog_row.page_number);
+        const auto catalog_row_number = catalog_row.row_number;
+        if (catalog_row.new_page) {
+            appended_system_catalog_page.emplace(catalog_row.page_number, std::move(catalog_row.page));
+            next_new_system_page_number = catalog_row.page_number + 1;
+            add_system_owned_page(path,
+                                  file,
+                                  system_definition.owned_pages,
+                                  page_updates,
+                                  appended_system_pages,
+                                  next_new_system_page_number,
+                                  catalog_row.page_number);
+        } else {
+            page_updates.insert_or_assign(catalog_row.page_number, std::move(catalog_row.page));
+            next_new_system_page_number = expected_page_count + new_page_count;
+        }
         if (system_definition.row_count == std::numeric_limits<std::uint32_t>::max()) {
             unsupported_operation(path, "MSysObjects row count is exhausted");
         }
-        write_u32(updated_system_definition, 16, system_definition.row_count + 1);
 
         const NamedIndex parent_name_index = find_named_index(path, system_definition, "ParentIdName");
         const NamedIndex id_index = find_named_index(path, system_definition, "Id");
-        const std::set<std::size_t> changed_index_numbers{
-            parent_name_index.physical_index_number,
-            id_index.physical_index_number,
+        if (parent_name_index.physical_index_number == id_index.physical_index_number) {
+            corrupted_file(path, 2, "MSysObjects ParentIdName and Id indexes share physical index data");
+        }
+
+        const auto name_column = std::find_if(system_definition.columns.begin(),
+                                              system_definition.columns.end(),
+                                              [](const auto& column) {
+            return column.name == "Name" && column.type == 0x0a;
+        });
+        if (name_column == system_definition.columns.end() || !name_column->text_sort_order) {
+            unsupported_operation(path, "MSysObjects does not expose a writable Name column");
+        }
+
+        const auto insert_system_index_entry = [&](const NamedIndex& index,
+                                                   std::vector<std::uint8_t> key) {
+            const auto& physical = system_definition.physical_indexes[index.physical_index_number];
+            Jet4IndexEntry entry;
+            entry.key = std::move(key);
+            entry.row_page_number = catalog_row_page_number;
+            entry.row_number = catalog_row_number;
+            const auto applied = apply_jet4_index_changes(
+                file,
+                "MSysObjects",
+                2,
+                index.root_page_number,
+                next_new_system_page_number,
+                {},
+                {entry},
+                true,
+                (physical.flags & 0x01) != 0);
+            if (applied.distinct_key_delta != 1) {
+                corrupted_file(path, index.root_page_number,
+                               "A new MSysObjects row did not add one distinct system-index key");
+            }
+
+            for (const auto& update : applied.pages) {
+                if (!std::binary_search(applied.appended_pages.begin(),
+                                        applied.appended_pages.end(),
+                                        update.page_number)) {
+                    page_updates.insert_or_assign(update.page_number, update.bytes);
+                }
+            }
+            for (const auto page_number : applied.appended_pages) {
+                if (page_number != next_new_system_page_number) {
+                    corrupted_file(path, page_number,
+                                   "MSysObjects system index pages were not allocated consecutively");
+                }
+                const auto image = std::find_if(applied.pages.begin(), applied.pages.end(),
+                                                [&](const auto& update) {
+                                                    return update.page_number == page_number;
+                                                });
+                if (image == applied.pages.end()) {
+                    corrupted_file(path, page_number,
+                                   "MSysObjects system index allocation has no page image");
+                }
+                appended_system_pages.emplace_back(page_number, image->bytes);
+                ++next_new_system_page_number;
+            }
+            for (const auto page_number : applied.appended_pages) {
+                add_system_owned_page(path,
+                                      file,
+                                      physical.owned_pages,
+                                      page_updates,
+                                      appended_system_pages,
+                                      next_new_system_page_number,
+                                      page_number);
+            }
+            return applied.distinct_key_delta;
         };
-        for (const std::size_t physical_index_number : changed_index_numbers) {
-            const std::uint64_t count_offset = table_definition_header_size +
-                                               physical_index_number * 12 + 4;
+
+        const auto parent_name_delta = insert_system_index_entry(
+            parent_name_index,
+            encode_parent_name_index_key(*parent->id, table.name(), *name_column));
+        const auto id_delta = insert_system_index_entry(
+            id_index,
+            encode_int32_index_key(static_cast<std::int32_t>(table_definition_page_number)));
+
+        auto updated_system_definition = file.read_page(2);
+        write_u32(updated_system_definition, 16, system_definition.row_count + 1);
+        for (const auto [physical_index_number, distinct_key_delta] :
+             {std::pair{parent_name_index.physical_index_number, parent_name_delta},
+              std::pair{id_index.physical_index_number, id_delta}}) {
             const auto& physical = system_definition.physical_indexes[physical_index_number];
-            if (physical.unique_entry_count == std::numeric_limits<std::uint32_t>::max()) {
+            if (distinct_key_delta < 0 ||
+                static_cast<std::uint64_t>(physical.unique_entry_count) +
+                        static_cast<std::uint64_t>(distinct_key_delta) >
+                    std::numeric_limits<std::uint32_t>::max()) {
                 unsupported_operation(path, "MSysObjects system index entry count is exhausted");
             }
-            write_u32(updated_system_definition, count_offset, physical.unique_entry_count + 1);
+            const std::uint64_t count_offset = table_definition_header_size +
+                                               physical_index_number * 12 + 4;
+            write_u32(updated_system_definition,
+                      count_offset,
+                      physical.unique_entry_count + static_cast<std::uint32_t>(distinct_key_delta));
         }
-        page_updates.emplace_back(2, std::move(updated_system_definition));
-
-        auto parent_name_page = file.read_page(parent_name_index.root_page_number);
-        parent_name_page = insert_index_entry(file,
-                                              2,
-                                              parent_name_index.root_page_number,
-                                              std::move(parent_name_page),
-                                              {encode_parent_name_index_key(*parent->id, table.name()),
-                                               catalog_row_page_number,
-                                               catalog_row_number});
-        page_updates.emplace_back(parent_name_index.root_page_number, std::move(parent_name_page));
-
-        auto id_page = file.read_page(id_index.root_page_number);
-        id_page = insert_index_entry(file,
-                                     2,
-                                     id_index.root_page_number,
-                                     std::move(id_page),
-                                     {encode_int32_index_key(static_cast<std::int32_t>(table_definition_page_number)),
-                                      catalog_row_page_number,
-                                      catalog_row_number});
-        page_updates.emplace_back(id_index.root_page_number, std::move(id_page));
+        page_updates.insert_or_assign(2, std::move(updated_system_definition));
 
         table_definition_pages = build_table_definition_pages(path,
                                                               static_cast<std::uint32_t>(file.format().page_size),
@@ -1097,10 +1196,18 @@ void create_jet4_table(const std::filesystem::path& path,
             allocated_pages.push_back(page);
         }
         allocated_pages.insert(allocated_pages.end(), index_root_pages.begin(), index_root_pages.end());
+        if (appended_system_catalog_page) {
+            allocated_pages.push_back(appended_system_catalog_page->first);
+        }
+        for (const auto& system_page : appended_system_pages) {
+            allocated_pages.push_back(system_page.first);
+        }
         global_bitmap_pages = mark_global_pages_allocated(file, global_updates, allocated_pages);
     }
 
-    PageFileWriter writer = PageFileWriter::open(path);
+    // Re-read the codec from a fresh handle: the staging PageFile above is already closed.
+    const PageFile codec_source = PageFile::open(path);
+    PageFileWriter writer = PageFileWriter::open(path, undo, codec_source.page_codec());
     if (writer.page_count() != expected_page_count) {
         throw DatabaseError(DatabaseErrorCode::io_error,
                             "Database page count changed while creating a table",
@@ -1126,6 +1233,21 @@ void create_jet4_table(const std::filesystem::path& path,
             throw DatabaseError(DatabaseErrorCode::io_error,
                                 "Jet4 index root pages were appended at unexpected page numbers",
                                 path);
+        }
+    }
+    if (appended_system_catalog_page &&
+        writer.append_page(appended_system_catalog_page->second) != appended_system_catalog_page->first) {
+        throw DatabaseError(DatabaseErrorCode::io_error,
+                            "MSysObjects data page was appended at an unexpected page number",
+                            path,
+                            appended_system_catalog_page->first);
+    }
+    for (const auto& system_page : appended_system_pages) {
+        if (writer.append_page(system_page.second) != system_page.first) {
+            throw DatabaseError(DatabaseErrorCode::io_error,
+                                "MSysObjects auxiliary page was appended at an unexpected page number",
+                                path,
+                                system_page.first);
         }
     }
     append_usage_bitmap_pages(writer, global_updates, global_bitmap_pages);

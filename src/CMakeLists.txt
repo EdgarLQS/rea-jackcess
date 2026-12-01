@@ -15,34 +15,74 @@ target_include_directories(rea_jackcess PUBLIC
 set(rea_jackcess_template_dir "${PROJECT_SOURCE_DIR}/third_party/jackcess-5.2.0")
 set(rea_jackcess_v2000_template "${rea_jackcess_template_dir}/empty-v2000.mdb")
 set(rea_jackcess_v2003_template "${rea_jackcess_template_dir}/empty-v2003.mdb")
+set(rea_jackcess_v2007_template "${rea_jackcess_template_dir}/empty-v2007.accdb")
+set(rea_jackcess_v2010_template "${rea_jackcess_template_dir}/empty-v2010.accdb")
+set(rea_jackcess_v2016_template "${rea_jackcess_template_dir}/empty-v2016.accdb")
+set(rea_jackcess_v2019_template "${rea_jackcess_template_dir}/empty-v2019.accdb")
 set(rea_jackcess_template_source "${PROJECT_BINARY_DIR}/generated/jet4_template_data.cpp")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
     "${rea_jackcess_v2000_template}"
     "${rea_jackcess_v2003_template}"
+    "${rea_jackcess_v2007_template}"
+    "${rea_jackcess_v2010_template}"
+    "${rea_jackcess_v2016_template}"
+    "${rea_jackcess_v2019_template}"
 )
 file(SHA256 "${rea_jackcess_v2000_template}" rea_jackcess_v2000_sha256)
 file(SHA256 "${rea_jackcess_v2003_template}" rea_jackcess_v2003_sha256)
+file(SHA256 "${rea_jackcess_v2007_template}" rea_jackcess_v2007_sha256)
+file(SHA256 "${rea_jackcess_v2010_template}" rea_jackcess_v2010_sha256)
+file(SHA256 "${rea_jackcess_v2016_template}" rea_jackcess_v2016_sha256)
+file(SHA256 "${rea_jackcess_v2019_template}" rea_jackcess_v2019_sha256)
 if(NOT rea_jackcess_v2000_sha256 STREQUAL "521c6f8a60f94273866367f69c772eb590fc7fcb8bc91bcb134d567b1e9b6566")
     message(FATAL_ERROR "The pinned Jackcess V2000 template has an unexpected SHA-256")
 endif()
 if(NOT rea_jackcess_v2003_sha256 STREQUAL "c7dc939c0afb5706d209ea54cfd1dfc7e67996767a0ed357c0fd981b9012c955")
     message(FATAL_ERROR "The pinned Jackcess V2003 template has an unexpected SHA-256")
 endif()
+if(NOT rea_jackcess_v2007_sha256 STREQUAL "9aaf29143da92577bb82623f68f4dade4283f861d59f2c8ca0994935a71f9bec")
+    message(FATAL_ERROR "The pinned Jackcess V2007 template has an unexpected SHA-256")
+endif()
+if(NOT rea_jackcess_v2010_sha256 STREQUAL "cb0466b1d9808710044fcb9223065c77e444bbd1e4714a8ad1a573c951f6b1bf")
+    message(FATAL_ERROR "The pinned Jackcess V2010 template has an unexpected SHA-256")
+endif()
+if(NOT rea_jackcess_v2016_sha256 STREQUAL "cde272fdb4b1cbf467ec58883f68b2f45ef0000cd440e85a09961dd17eea5c81")
+    message(FATAL_ERROR "The pinned Jackcess V2016 template has an unexpected SHA-256")
+endif()
+if(NOT rea_jackcess_v2019_sha256 STREQUAL "c20059a6924fcfe3480e1999544d59c7a9bb0b2e64648764187b26d0d90abd35")
+    message(FATAL_ERROR "The pinned Jackcess V2019 template has an unexpected SHA-256")
+endif()
 file(MAKE_DIRECTORY "${PROJECT_BINARY_DIR}/generated")
 file(READ "${rea_jackcess_v2000_template}" rea_jackcess_v2000_hex HEX)
 file(READ "${rea_jackcess_v2003_template}" rea_jackcess_v2003_hex HEX)
+file(READ "${rea_jackcess_v2007_template}" rea_jackcess_v2007_hex HEX)
+file(READ "${rea_jackcess_v2010_template}" rea_jackcess_v2010_hex HEX)
+file(READ "${rea_jackcess_v2016_template}" rea_jackcess_v2016_hex HEX)
+file(READ "${rea_jackcess_v2019_template}" rea_jackcess_v2019_hex HEX)
 string(REGEX REPLACE "([0-9a-fA-F][0-9a-fA-F])" "0x\\1," rea_jackcess_v2000_bytes "${rea_jackcess_v2000_hex}")
 string(REGEX REPLACE "([0-9a-fA-F][0-9a-fA-F])" "0x\\1," rea_jackcess_v2003_bytes "${rea_jackcess_v2003_hex}")
+string(REGEX REPLACE "([0-9a-fA-F][0-9a-fA-F])" "0x\\1," rea_jackcess_v2007_bytes "${rea_jackcess_v2007_hex}")
+string(REGEX REPLACE "([0-9a-fA-F][0-9a-fA-F])" "0x\\1," rea_jackcess_v2010_bytes "${rea_jackcess_v2010_hex}")
+string(REGEX REPLACE "([0-9a-fA-F][0-9a-fA-F])" "0x\\1," rea_jackcess_v2016_bytes "${rea_jackcess_v2016_hex}")
+string(REGEX REPLACE "([0-9a-fA-F][0-9a-fA-F])" "0x\\1," rea_jackcess_v2019_bytes "${rea_jackcess_v2019_hex}")
 file(WRITE "${rea_jackcess_template_source}"
     "#include \"write/jet4_template_data.hpp\"\n\n"
     "namespace rea_jackcess::detail {\nnamespace {\n"
     "constexpr std::uint8_t v2000_bytes[] = {${rea_jackcess_v2000_bytes}};\n"
     "constexpr std::uint8_t v2003_bytes[] = {${rea_jackcess_v2003_bytes}};\n"
+    "constexpr std::uint8_t v2007_bytes[] = {${rea_jackcess_v2007_bytes}};\n"
+    "constexpr std::uint8_t v2010_bytes[] = {${rea_jackcess_v2010_bytes}};\n"
+    "constexpr std::uint8_t v2016_bytes[] = {${rea_jackcess_v2016_bytes}};\n"
+    "constexpr std::uint8_t v2019_bytes[] = {${rea_jackcess_v2019_bytes}};\n"
     "}\n\n"
     "Jet4TemplateView jet4_template(DatabaseFormat format) noexcept {\n"
     "    switch (format) {\n"
     "        case DatabaseFormat::v2000: return {v2000_bytes, sizeof(v2000_bytes)};\n"
     "        case DatabaseFormat::v2003: return {v2003_bytes, sizeof(v2003_bytes)};\n"
+    "        case DatabaseFormat::v2007: return {v2007_bytes, sizeof(v2007_bytes)};\n"
+    "        case DatabaseFormat::v2010: return {v2010_bytes, sizeof(v2010_bytes)};\n"
+    "        case DatabaseFormat::v2016: return {v2016_bytes, sizeof(v2016_bytes)};\n"
+    "        case DatabaseFormat::v2019: return {v2019_bytes, sizeof(v2019_bytes)};\n"
     "    }\n"
     "    return {nullptr, 0};\n"
     "}\n\n"
@@ -65,6 +105,7 @@ rea_jackcess_add_package(api
     api/complex_values.cpp
     api/database.cpp
     api/ole_stream.cpp
+    api/page_codec.cpp
     api/database_file.cpp
     api/relationships.cpp
     api/queries.cpp
@@ -163,6 +204,11 @@ target_include_directories(rea_jackcess_index_objects PRIVATE "${PROJECT_BINARY_
 
 rea_jackcess_add_package(io
     io/csv.cpp
+)
+
+rea_jackcess_add_package(expression
+    expression/expression.cpp
+    expression/expression.hpp
 )
 
 rea_jackcess_add_package(write

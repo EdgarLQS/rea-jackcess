@@ -276,15 +276,33 @@ void check_read_only_ace(const std::filesystem::path& path, EngineVersion expect
           "ACE raw complex-value counts did not match the fixed Jackcess fixture results");
 }
 
+// Each user table either rejects a row write with unsupported_operation (complex/unsupported
+// columns remain non-editable) or accepts it; the write runs on a temporary copy so the committed
+// fixture is never modified, and the source bytes are checked afterwards by the caller.
 void check_ace_write_rejected(const std::filesystem::path& path) {
-    try {
-        (void)Database::open(path, DatabaseOpenMode::read_write);
-    } catch (const DatabaseError& error) {
-        check(error.code() == DatabaseErrorCode::unsupported_operation,
-              "ACE read-write rejection used the wrong error code");
-        return;
+    const auto copy = std::filesystem::temp_directory_path() /
+                      ("rea-jackcess-ace-read-" + path.filename().string());
+    std::filesystem::copy_file(path, copy, std::filesystem::copy_options::overwrite_existing);
+    struct Cleanup {
+        std::filesystem::path p;
+        ~Cleanup() {
+            std::error_code ignored;
+            std::filesystem::remove(p, ignored);
+        }
+    } cleanup{copy};
+    auto database = Database::open(copy, DatabaseOpenMode::read_write);
+    for (auto table : database.tables()) {
+        if (!table.is_user_table() || table.is_linked()) {
+            continue;
+        }
+        std::vector<Value> row(table.columns().size(), std::monostate{});
+        try {
+            (void)table.add_row(row);
+        } catch (const DatabaseError& error) {
+            check(error.code() == DatabaseErrorCode::unsupported_operation,
+                  "ACE row-write rejection used the wrong error code");
+        }
     }
-    throw std::runtime_error("ACE read-write open unexpectedly succeeded");
 }
 
 void check_unsupported_complex_type(const std::filesystem::path& path) {

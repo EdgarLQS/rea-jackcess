@@ -92,13 +92,15 @@ mkdir -p "$classes" "$FIXTURE_DIR"
 javac -cp "$jars" -d "$classes" \
     tools/validation/JackcessJet4DataFixture.java \
     tools/validation/JackcessJet4IndexFixture.java \
-    tools/validation/JackcessAceFixture.java
+    tools/validation/JackcessAceFixture.java \
+    tools/validation/JackcessAcePlain2019Fixture.java
 java -cp "$classes:$jars" JackcessJet4DataFixture "$FIXTURE_DIR/jet4-data-v2000.mdb" V2000
 java -cp "$classes:$jars" JackcessJet4DataFixture "$FIXTURE_DIR/jet4-data-v2003.mdb" V2003
 java -cp "$classes:$jars" JackcessJet4IndexFixture "$FIXTURE_DIR/jet4-index-v2000.mdb" V2000
 java -cp "$classes:$jars" JackcessJet4IndexFixture "$FIXTURE_DIR/jet4-index-v2003.mdb" V2003
 java -cp "$classes:$jars" JackcessAceFixture "$FIXTURE_DIR/ace-v2016.accdb" V2016
 java -cp "$classes:$jars" JackcessAceFixture "$FIXTURE_DIR/ace-v2019.accdb" V2019
+java -cp "$classes:$jars" JackcessAcePlain2019Fixture "$FIXTURE_DIR/ace-v2019-plain.accdb"
 
 case "$FIXTURE_DIR" in
     /*) FIXTURE_ABS="$FIXTURE_DIR" ;;

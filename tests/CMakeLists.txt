@@ -12,6 +12,22 @@ add_test(NAME cli_create_v2003
     COMMAND rea_jackcess_cli create "${CMAKE_CURRENT_BINARY_DIR}/cli-created-v2003.mdb" v2003)
 set_tests_properties(cli_create_v2003 PROPERTIES PASS_REGULAR_EXPRESSION "Created empty Jet4 V2003")
 
+add_test(NAME cli_create_v2007
+    COMMAND rea_jackcess_cli create "${CMAKE_CURRENT_BINARY_DIR}/cli-created-v2007.accdb" v2007)
+set_tests_properties(cli_create_v2007 PROPERTIES PASS_REGULAR_EXPRESSION "Created empty ACE V2007")
+
+add_test(NAME cli_create_v2010
+    COMMAND rea_jackcess_cli create "${CMAKE_CURRENT_BINARY_DIR}/cli-created-v2010.accdb" v2010)
+set_tests_properties(cli_create_v2010 PROPERTIES PASS_REGULAR_EXPRESSION "Created empty ACE V2010")
+
+add_test(NAME cli_create_v2016
+    COMMAND rea_jackcess_cli create "${CMAKE_CURRENT_BINARY_DIR}/cli-created-v2016.accdb" v2016)
+set_tests_properties(cli_create_v2016 PROPERTIES PASS_REGULAR_EXPRESSION "Created empty ACE V2016")
+
+add_test(NAME cli_create_v2019
+    COMMAND rea_jackcess_cli create "${CMAKE_CURRENT_BINARY_DIR}/cli-created-v2019.accdb" v2019)
+set_tests_properties(cli_create_v2019 PROPERTIES PASS_REGULAR_EXPRESSION "Created empty ACE V2019")
+
 add_executable(rea_jackcess_tests database_file_test.cpp)
 target_link_libraries(rea_jackcess_tests PRIVATE rea_jackcess::core)
 target_include_directories(rea_jackcess_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
@@ -26,6 +42,19 @@ add_executable(rea_jackcess_database_create_tests database_create_test.cpp)
 target_link_libraries(rea_jackcess_database_create_tests PRIVATE rea_jackcess::core)
 target_include_directories(rea_jackcess_database_create_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
 add_test(NAME database_create COMMAND rea_jackcess_database_create_tests)
+
+# Adding many user tables must grow MSysObjects data pages and indexes while updating page maps.
+add_executable(rea_jackcess_catalog_growth_tests catalog_growth_test.cpp)
+target_link_libraries(rea_jackcess_catalog_growth_tests PRIVATE rea_jackcess::core)
+target_include_directories(rea_jackcess_catalog_growth_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+foreach(catalog_format v2000 v2003)
+    add_test(NAME catalog_growth_${catalog_format}
+        COMMAND rea_jackcess_catalog_growth_tests ${catalog_format})
+    add_test(NAME catalog_index_growth_${catalog_format}
+        COMMAND rea_jackcess_catalog_growth_tests ${catalog_format} 200)
+    add_test(NAME catalog_reference_map_growth_${catalog_format}
+        COMMAND rea_jackcess_catalog_growth_tests ${catalog_format} 600)
+endforeach()
 
 add_executable(rea_jackcess_catalog_tests catalog_test.cpp)
 target_link_libraries(rea_jackcess_catalog_tests PRIVATE rea_jackcess::core)
@@ -145,6 +174,64 @@ foreach(multipage_format v2000 v2003)
         COMMAND rea_jackcess_multipage_tests ${multipage_format})
 endforeach()
 
+# Database::create_table adds a table to an existing database; rejected builders must not
+# leave a half-written table behind.
+add_executable(rea_jackcess_create_table_tests create_table_test.cpp)
+target_link_libraries(rea_jackcess_create_table_tests PRIVATE rea_jackcess::core)
+target_include_directories(rea_jackcess_create_table_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+foreach(create_table_format v2000 v2003)
+    add_test(NAME create_table_${create_table_format}
+        COMMAND rea_jackcess_create_table_tests ${create_table_format})
+endforeach()
+
+# A calculated column ([DateNormal]) plus a sparse variable-column layout, on the upstream V2019
+# sample (local-only; skips when absent).
+add_executable(rea_jackcess_calculated_write_tests calculated_write_test.cpp)
+target_link_libraries(rea_jackcess_calculated_write_tests PRIVATE rea_jackcess::core)
+add_test(NAME calculated_write
+    COMMAND rea_jackcess_calculated_write_tests
+            "${PROJECT_SOURCE_DIR}/test_data_only_read/upstream-jetdb/extDateTestV2019.accdb")
+set_tests_properties(calculated_write PROPERTIES SKIP_RETURN_CODE 77)
+
+# ACE EXT_DATE_TIME / SHORT_DATE_TIME encoding round-trips.
+add_executable(rea_jackcess_extended_date_tests extended_date_test.cpp)
+target_link_libraries(rea_jackcess_extended_date_tests PRIVATE rea_jackcess::core)
+target_include_directories(rea_jackcess_extended_date_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+add_test(NAME extended_date COMMAND rea_jackcess_extended_date_tests)
+
+# Expression evaluator (operator precedence, NULL propagation, builtin functions).
+add_executable(rea_jackcess_expression_tests expression_test.cpp)
+target_link_libraries(rea_jackcess_expression_tests PRIVATE rea_jackcess::core)
+target_include_directories(rea_jackcess_expression_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+add_test(NAME expression COMMAND rea_jackcess_expression_tests)
+
+# Literal default values are evaluated on insert: text `&` concatenation and numeric literals.
+add_executable(rea_jackcess_default_value_tests default_value_test.cpp)
+target_link_libraries(rea_jackcess_default_value_tests PRIVATE rea_jackcess::core)
+add_test(NAME default_value COMMAND rea_jackcess_default_value_tests)
+
+# Table::add_complex_value appends a multi-value item to an ACE complex column's flat table.
+add_executable(rea_jackcess_complex_write_tests complex_write_test.cpp)
+target_link_libraries(rea_jackcess_complex_write_tests PRIVATE rea_jackcess::core)
+add_test(NAME complex_write
+    COMMAND rea_jackcess_complex_write_tests
+            "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/complex-data-v2007.accdb")
+set_tests_properties(complex_write PROPERTIES SKIP_RETURN_CODE 77)
+
+# Database::create seeds ACE V2016/V2019 files from the pinned templates and creates tables.
+add_executable(rea_jackcess_ace_create_tests ace_create_test.cpp)
+target_link_libraries(rea_jackcess_ace_create_tests PRIVATE rea_jackcess::core)
+add_test(NAME ace_create COMMAND rea_jackcess_ace_create_tests)
+
+# Table::add_column appends a column to an existing definition; existing rows read it as NULL.
+add_executable(rea_jackcess_add_column_tests add_column_test.cpp)
+target_link_libraries(rea_jackcess_add_column_tests PRIVATE rea_jackcess::core)
+target_include_directories(rea_jackcess_add_column_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+foreach(add_column_format v2000 v2003)
+    add_test(NAME add_column_${add_column_format}
+        COMMAND rea_jackcess_add_column_tests ${add_column_format} "${CMAKE_CURRENT_BINARY_DIR}")
+endforeach()
+
 # Cursor navigation, projection and filtering.
 add_executable(rea_jackcess_cursor_tests cursor_test.cpp)
 target_link_libraries(rea_jackcess_cursor_tests PRIVATE rea_jackcess::core)
@@ -153,7 +240,7 @@ foreach(cursor_format v2000 v2003)
     add_test(NAME cursor_${cursor_format} COMMAND rea_jackcess_cursor_tests ${cursor_format})
 endforeach()
 
-# ACE table/catalog parsing is read-only until the format-specific writer is complete.
+# ACE fixtures cover read-only parsing plus the table-wide write rejection for special columns.
 add_executable(rea_jackcess_ace_read_tests ace_read_test.cpp)
 target_link_libraries(rea_jackcess_ace_read_tests PRIVATE rea_jackcess::core)
 foreach(ace_format IN ITEMS ace2007 ace2010 ace2019)
@@ -174,6 +261,81 @@ add_test(NAME ace2010_calculated_fields
     COMMAND rea_jackcess_ace_read_tests
             "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/calc-fields-v2010.accdb" ace2010_calc)
 
+# ACE ordinary-table editing uses generated and existing upstream ACE samples; each test is skipped
+# (return code 77) when its sample is absent.
+add_executable(rea_jackcess_ace_write_tests ace_write_test.cpp)
+target_link_libraries(rea_jackcess_ace_write_tests PRIVATE rea_jackcess::core)
+target_include_directories(rea_jackcess_ace_write_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+foreach(ace_write_case IN ITEMS v2007 v2010 v2016 int64 v2019)
+    if(ace_write_case STREQUAL "v2016")
+        set(ace_write_fixture "${REA_JACKCESS_FIXTURE_DIR}/ace-v2016.accdb")
+    elseif(ace_write_case STREQUAL "v2019")
+        set(ace_write_fixture "${REA_JACKCESS_FIXTURE_DIR}/ace-v2019-plain.accdb")
+    elseif(ace_write_case STREQUAL "v2010")
+        set(ace_write_fixture
+            "${CMAKE_CURRENT_SOURCE_DIR}/../test_data_only_read/upstream-jetdb/formPropTest.accdb")
+    elseif(ace_write_case STREQUAL "v2007")
+        set(ace_write_fixture
+            "${CMAKE_CURRENT_SOURCE_DIR}/../test_data_only_read/upstream-jackcess-dotnet/dao-odd-names.accdb")
+    else()
+        set(ace_write_fixture
+            "${CMAKE_CURRENT_SOURCE_DIR}/../test_data_only_read/upstream-jetdb/bigIntTestV2016.accdb")
+    endif()
+    add_test(NAME ace_write_${ace_write_case}
+        COMMAND rea_jackcess_ace_write_tests "${ace_write_fixture}" ${ace_write_case})
+    set_tests_properties(ace_write_${ace_write_case} PROPERTIES SKIP_RETURN_CODE 77)
+endforeach()
+foreach(ace_create_case IN ITEMS v2016 v2019)
+    if(ace_create_case STREQUAL "v2016")
+        set(ace_create_fixture "${REA_JACKCESS_FIXTURE_DIR}/ace-v2016.accdb")
+    else()
+        # An empty V2019 database; table creation has to extend its full MSysObjects page.
+        set(ace_create_fixture
+            "${CMAKE_CURRENT_SOURCE_DIR}/../test_data_only_read/upstream-jackcess-v2/empty2019.accdb")
+    endif()
+    add_test(NAME ace_create_${ace_create_case}
+        COMMAND rea_jackcess_ace_write_tests "${ace_create_fixture}" create)
+    set_tests_properties(ace_create_${ace_create_case} PROPERTIES SKIP_RETURN_CODE 77)
+endforeach()
+# Growing the ACE system catalog past one MSysObjects page: system index splits, then the
+# owned-page maps promote to reference bitmaps. Each creation reopens the database.
+foreach(ace_growth_case IN ITEMS "v2016:200:growth200" "v2016:600:growth"
+                                "v2019:200:growth200" "v2019:600:growth")
+    string(REPLACE ":" ";" ace_growth_parts "${ace_growth_case}")
+    list(GET ace_growth_parts 0 ace_growth_version)
+    list(GET ace_growth_parts 1 ace_growth_count)
+    list(GET ace_growth_parts 2 ace_growth_profile)
+    if(ace_growth_version STREQUAL "v2016")
+        set(ace_growth_fixture "${REA_JACKCESS_FIXTURE_DIR}/ace-v2016.accdb")
+    else()
+        set(ace_growth_fixture
+            "${CMAKE_CURRENT_SOURCE_DIR}/../test_data_only_read/upstream-jackcess-v2/empty2019.accdb")
+    endif()
+    add_test(NAME ace_catalog_growth_${ace_growth_version}_${ace_growth_count}
+        COMMAND rea_jackcess_ace_write_tests "${ace_growth_fixture}" ${ace_growth_profile})
+    set_tests_properties(ace_catalog_growth_${ace_growth_version}_${ace_growth_count}
+        PROPERTIES SKIP_RETURN_CODE 77 LABELS "large" TIMEOUT 600)
+endforeach()
+add_test(NAME ace_extras_v2016
+    COMMAND rea_jackcess_ace_write_tests "${REA_JACKCESS_FIXTURE_DIR}/ace-v2016.accdb" extras)
+add_test(NAME ace_extras_v2019
+    COMMAND rea_jackcess_ace_write_tests
+        "${CMAKE_CURRENT_SOURCE_DIR}/../test_data_only_read/upstream-jackcess-v2/empty2019.accdb" extras)
+add_test(NAME ace_props_v2019
+    COMMAND rea_jackcess_ace_write_tests
+        "${CMAKE_CURRENT_SOURCE_DIR}/../test_data_only_read/upstream-jetdb/extDateTestV2019.accdb" props)
+# The V2010 sample uses a Japanese system collation whose index key bytes are not reproducible;
+# saving its properties must be rejected without touching the file.
+add_test(NAME ace_props_reject_v2010
+    COMMAND rea_jackcess_ace_write_tests
+        "${CMAKE_CURRENT_SOURCE_DIR}/../test_data_only_read/upstream-jetdb/formPropTest.accdb"
+        props_reject)
+add_test(NAME ace_reject_v2007
+    COMMAND rea_jackcess_ace_write_tests
+        "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/complex-data-v2007.accdb" reject)
+set_tests_properties(ace_extras_v2016 ace_extras_v2019 ace_props_v2019 ace_props_reject_v2010
+    ace_reject_v2007 PROPERTIES SKIP_RETURN_CODE 77)
+
 add_executable(rea_jackcess_attachment_value_tests attachment_value_test.cpp)
 target_link_libraries(rea_jackcess_attachment_value_tests PRIVATE rea_jackcess::core)
 target_include_directories(rea_jackcess_attachment_value_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
@@ -188,6 +350,12 @@ if(EXISTS "${REA_JACKCESS_PGEO_SAMPLE}")
     target_include_directories(rea_jackcess_real_sample_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
     add_test(NAME real_sample
         COMMAND rea_jackcess_real_sample_tests "${REA_JACKCESS_PGEO_SAMPLE}")
+    # Cloning the real PGeo sample: the copy must reproduce the full layer list.
+    add_executable(rea_jackcess_pgeo_clone_tests pgeo_clone_test.cpp)
+    target_link_libraries(rea_jackcess_pgeo_clone_tests PRIVATE rea_jackcess::pgeo)
+    target_include_directories(rea_jackcess_pgeo_clone_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+    add_test(NAME pgeo_clone
+        COMMAND rea_jackcess_pgeo_clone_tests "${REA_JACKCESS_PGEO_SAMPLE}")
 endif()
 
 # Local-only Access-generated copies of the PGeo sample. They are gitignored, so a clean checkout
@@ -292,6 +460,20 @@ target_include_directories(rea_jackcess_complex_link_corrupt_tests PRIVATE "${PR
 add_test(NAME complex_link_corrupt
     COMMAND rea_jackcess_complex_link_corrupt_tests
             "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/complex-data-v2007.accdb")
+
+# Linked-table catalog samples (one ODBC link, one file link) from the upstream 5.2.0 V2007
+# resources; only available on machines that carry a Jackcess checkout.
+set(REA_JACKCESS_V2007_DIR "$ENV{HOME}/Documents/GitHub/jackcess/src/test/resources/data/V2007"
+    CACHE PATH "Directory holding the upstream V2007 samples")
+if(EXISTS "${REA_JACKCESS_V2007_DIR}/linkedOdbcV2007.accdb")
+    add_executable(rea_jackcess_linked_odbc_tests linked_odbc_test.cpp)
+    target_link_libraries(rea_jackcess_linked_odbc_tests PRIVATE rea_jackcess::core)
+    add_test(NAME linked_catalog
+        COMMAND rea_jackcess_linked_odbc_tests
+                "${REA_JACKCESS_V2007_DIR}/linkedOdbcV2007.accdb"
+                "${REA_JACKCESS_V2007_DIR}/linkedV2007.accdb")
+    set_tests_properties(linked_catalog PROPERTIES SKIP_RETURN_CODE 77)
+endif()
 
 # Jet3 support is staged; the upstream 5.2.0 test resources are only available on machines that
 # carry a Jackcess checkout. Point REA_JACKCESS_JET3_DIR at its V1997 directory to run the check.
@@ -400,6 +582,18 @@ endif()
 add_test(NAME perf_read_1gb
     COMMAND rea_jackcess_perf_read_tests 130000 4000)
 set_tests_properties(perf_read_1gb PROPERTIES DISABLED TRUE LABELS "large" TIMEOUT 900)
+
+# Object-name grammar fixtures written by the fixed JAR: orphan (Type=1, no catalog index) entries,
+# unpaired surrogates in F_ names, case-folded and compatibility-equal names.
+add_executable(rea_jackcess_name_grammar_tests name_grammar_test.cpp)
+target_link_libraries(rea_jackcess_name_grammar_tests PRIVATE rea_jackcess::core)
+target_include_directories(rea_jackcess_name_grammar_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+add_test(NAME name_grammar
+    COMMAND rea_jackcess_name_grammar_tests
+        "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/orphan-tables/name-grammar-v2000.mdb"
+        "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/orphan-tables/name-grammar-v2003.mdb"
+        "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/orphan-tables/name-grammar-v2016.accdb")
+set_tests_properties(name_grammar PROPERTIES SKIP_RETURN_CODE 77)
 
 # MSysObjects hides objects with flag 0x08; the test flips it on a copy of a generated fixture.
 add_executable(rea_jackcess_hidden_table_tests hidden_table_test.cpp)

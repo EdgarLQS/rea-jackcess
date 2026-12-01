@@ -25,6 +25,11 @@ public:
 
     // `page_number` is never zero and always refers to an existing page of the file.
     virtual void decode_page(std::uint8_t* page, std::size_t size, std::uint64_t page_number) = 0;
+
+    // Encodes a plaintext page (in place) before it is written back to an encoded database. It
+    // must be the inverse of decode_page. The default throws, marking the codec read-only; override
+    // it to support read-write access to encoded databases. `page_number` is never zero.
+    virtual void encode_page(std::uint8_t* page, std::size_t size, std::uint64_t page_number);
 };
 
 // Handed to a PageCodecFactory while a database is being opened. The referenced objects and the

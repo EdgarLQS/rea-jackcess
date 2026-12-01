@@ -5633,7 +5633,7 @@ void test_unsupported_table_schema_preserves_destination(const TemporaryDirector
     const auto original_bytes = read_bytes(path);
 
     rea_jackcess::TableBuilder unsupported_table("Unsupported");
-    unsupported_table.add_column("Amount", rea_jackcess::DataType::numeric);
+    unsupported_table.add_column("Amount", rea_jackcess::DataType::int64);
     expect_error(rea_jackcess::DatabaseErrorCode::unsupported_operation, [&] {
         auto database = rea_jackcess::Database::create(
             path,
@@ -5645,7 +5645,7 @@ void test_unsupported_table_schema_preserves_destination(const TemporaryDirector
           "unsupported table schema modified the existing destination");
 
     rea_jackcess::TableBuilder v2003_unsupported_table("Unsupported");
-    v2003_unsupported_table.add_column("Amount", rea_jackcess::DataType::numeric);
+    v2003_unsupported_table.add_column("Amount", rea_jackcess::DataType::int64);
     expect_error(rea_jackcess::DatabaseErrorCode::unsupported_operation, [&] {
         auto database = rea_jackcess::Database::create(
             path,
@@ -5739,6 +5739,36 @@ void test_multipage_table_definition_is_supported(const TemporaryDirectory& dire
     const auto table_again = get_table(reopened, "Large");
     check(table_again.columns().size() == 27 && table_again.row_count_header() == 1,
           "the reopened wide table lost columns or rows");
+}
+
+void test_exclusive_write_handle(const TemporaryDirectory& directory) {
+    const auto path = directory.file("exclusive-write-handle.mdb");
+    rea_jackcess::TableBuilder table_builder("T");
+    table_builder.add_column("Id", rea_jackcess::DataType::int32);
+    {
+        const auto created = rea_jackcess::Database::create(
+            path, rea_jackcess::DatabaseFormat::v2000,
+            std::vector<rea_jackcess::TableBuilder>{table_builder});
+        (void)created;
+    }
+    {
+        auto first = rea_jackcess::Database::open(path, rea_jackcess::DatabaseOpenMode::read_write);
+        expect_error(rea_jackcess::DatabaseErrorCode::io_error, [&] {
+            (void)rea_jackcess::Database::open(path, rea_jackcess::DatabaseOpenMode::read_write);
+        });
+    }
+    // Releasing the first handle must release the exclusive lock so a new writer can open.
+    {
+        auto second = rea_jackcess::Database::open(path, rea_jackcess::DatabaseOpenMode::read_write);
+        auto tables = second.tables();
+        const auto table = std::find_if(tables.begin(), tables.end(), [](const auto& candidate) {
+            return candidate.name() == "T";
+        });
+        check(table != tables.end(), "the reopened writer lost the table");
+        (void)table->add_row({std::int32_t{1}});
+    }
+    const auto reopened = rea_jackcess::Database::open(path);
+    check(reopened.tables().size() > 0, "the database was damaged by the lock check");
 }
 
 void test_add_index_to_existing_table(const TemporaryDirectory& directory,
@@ -5882,6 +5912,7 @@ int main() {
         test_unsupported_table_schema_preserves_destination(directory);
         test_table_definition_page_boundary_is_supported(directory);
         test_multipage_table_definition_is_supported(directory);
+        test_exclusive_write_handle(directory);
         std::cout << "database creation tests passed\n";
         return 0;
     } catch (const std::exception& error) {

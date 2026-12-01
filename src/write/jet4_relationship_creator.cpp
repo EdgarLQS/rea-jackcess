@@ -35,6 +35,7 @@ constexpr std::uint64_t next_page_offset = 4;
 constexpr std::uint32_t table_definition_magic = 0x659;
 constexpr std::uint32_t physical_index_magic = 1923;
 constexpr std::uint32_t maximum_indexes_per_table = 32;
+constexpr std::size_t maximum_columns_per_table = 255;
 constexpr std::size_t maximum_index_columns = 10;
 constexpr std::size_t maximum_index_name_length = 64;
 constexpr std::uint8_t foreign_index_type = 0x02;
@@ -50,6 +51,12 @@ constexpr std::uint32_t relation_delete_cascade_flag = 0x1000;
 constexpr std::uint32_t relation_delete_null_flag = 0x2000;
 constexpr std::uint32_t relation_left_outer_flag = 0x01000000;
 constexpr std::uint32_t relation_right_outer_flag = 0x02000000;
+
+void write_u24_le(std::vector<std::uint8_t>& bytes, std::uint64_t offset, std::uint32_t value) {
+    bytes[offset] = static_cast<std::uint8_t>(value & 0xff);
+    bytes[offset + 1] = static_cast<std::uint8_t>((value >> 8) & 0xff);
+    bytes[offset + 2] = static_cast<std::uint8_t>((value >> 16) & 0xff);
+}
 
 [[noreturn]] void throw_table_error(DatabaseErrorCode code,
                                     const PageFile& file,
@@ -105,6 +112,69 @@ struct IndexAddition {
     LogicalIndexDefinition logical;
     std::optional<PhysicalIndexDefinition> physical;
 };
+
+// Packs a rebuilt logical definition stream into a first page plus continuation pages. Existing
+// continuation pages are reused first; any extra ones come from `next_free_page` and are reported
+// in `new_pages` so the caller can register them in the global usage map.
+DefinitionWrite pack_definition_stream(const PageFile& file,
+                                       const std::string& table_name,
+                                       std::uint64_t definition_page_number,
+                                       std::uint64_t page_size,
+                                       const std::vector<std::uint64_t>& continuation_pages,
+                                       const std::vector<std::uint8_t>& rebuilt,
+                                       std::uint32_t definition_size,
+                                       std::uint64_t next_free_page) {
+    // The first page carries the whole header and the beginning of the stream; each continuation
+    // page contributes page_size - 8 bytes of stream after its own 8-byte header.
+    const std::uint64_t continuation_capacity = page_size - 8;
+    std::uint64_t required_continuations = 0;
+    if (rebuilt.size() > page_size) {
+        required_continuations = (rebuilt.size() - page_size + continuation_capacity - 1) /
+                                 continuation_capacity;
+    }
+
+    DefinitionWrite write;
+    write.next_free_page = next_free_page;
+    std::vector<std::uint64_t> continuation_numbers = continuation_pages;
+    while (continuation_numbers.size() < required_continuations) {
+        continuation_numbers.push_back(write.next_free_page++);
+        write.new_pages.push_back(continuation_numbers.back());
+    }
+    if (continuation_numbers.size() > required_continuations) {
+        unsupported_write(file, table_name, "Table definition shrank below its existing continuation pages");
+    }
+
+    std::vector<std::uint8_t> first_page(page_size, 0);
+    std::copy(rebuilt.begin(), rebuilt.begin() + static_cast<std::ptrdiff_t>(page_size),
+              first_page.begin());
+    write_u32(first_page, next_page_offset,
+              continuation_numbers.empty() ? 0u : static_cast<std::uint32_t>(continuation_numbers.front()));
+    const auto first_free_space = page_size - definition_size;
+    write_u16(first_page, free_space_offset,
+              static_cast<std::uint16_t>(first_free_space > 8 ? first_free_space - 8 : 0));
+    write.pages.emplace_back(definition_page_number, std::move(first_page));
+
+    for (std::size_t position = 0; position < continuation_numbers.size(); ++position) {
+        const std::uint64_t begin = page_size + position * continuation_capacity;
+        const std::uint64_t end = std::min<std::uint64_t>(begin + continuation_capacity, rebuilt.size());
+        const std::uint64_t used = end - begin;
+        std::vector<std::uint8_t> page(page_size, 0);
+        page[0] = static_cast<std::uint8_t>(PageType::table_definition);
+        page[1] = 0x01;
+        const auto free_space = continuation_capacity - used;
+        write_u16(page, free_space_offset,
+                  static_cast<std::uint16_t>(free_space > 8 ? free_space - 8 : 0));
+        write_u32(page, next_page_offset,
+                  position + 1 < continuation_numbers.size()
+                      ? static_cast<std::uint32_t>(continuation_numbers[position + 1])
+                      : 0u);
+        std::copy(rebuilt.begin() + static_cast<std::ptrdiff_t>(begin),
+                  rebuilt.begin() + static_cast<std::ptrdiff_t>(end),
+                  page.begin() + 8);
+        write.pages.emplace_back(continuation_numbers[position], std::move(page));
+    }
+    return write;
+}
 
 // Append the new blocks while retaining all existing descriptors, names and long-value maps.
 // The definition is handled as one logical byte stream (the first page followed by every
@@ -317,56 +387,8 @@ DefinitionWrite definition_with_added_indexes(const PageFile& file,
         write_u32(rebuilt, physical_index_count_offset, new_physical_count);
     }
 
-    // The first page carries the whole header and the beginning of the stream; each continuation
-    // page contributes page_size - 8 bytes of stream after its own 8-byte header.
-    const std::uint64_t continuation_capacity = page_size - 8;
-    std::uint64_t required_continuations = 0;
-    if (rebuilt.size() > page_size) {
-        required_continuations = (rebuilt.size() - page_size + continuation_capacity - 1) /
-                                 continuation_capacity;
-    }
-
-    DefinitionWrite write;
-    write.next_free_page = next_free_page;
-    std::vector<std::uint64_t> continuation_numbers = continuation_pages;
-    while (continuation_numbers.size() < required_continuations) {
-        continuation_numbers.push_back(write.next_free_page++);
-        write.new_pages.push_back(continuation_numbers.back());
-    }
-    if (continuation_numbers.size() > required_continuations) {
-        unsupported_write(file, table_name, "Table definition shrank below its existing continuation pages");
-    }
-
-    std::vector<std::uint8_t> first_page(page_size, 0);
-    std::copy(rebuilt.begin(), rebuilt.begin() + static_cast<std::ptrdiff_t>(page_size),
-              first_page.begin());
-    write_u32(first_page, next_page_offset,
-              continuation_numbers.empty() ? 0u : static_cast<std::uint32_t>(continuation_numbers.front()));
-    const auto first_free_space = page_size - new_definition_size;
-    write_u16(first_page, free_space_offset,
-              static_cast<std::uint16_t>(first_free_space > 8 ? first_free_space - 8 : 0));
-    write.pages.emplace_back(table.definition_page_number, std::move(first_page));
-
-    for (std::size_t position = 0; position < continuation_numbers.size(); ++position) {
-        const std::uint64_t begin = page_size + position * continuation_capacity;
-        const std::uint64_t end = std::min<std::uint64_t>(begin + continuation_capacity, rebuilt.size());
-        const std::uint64_t used = end - begin;
-        std::vector<std::uint8_t> page(page_size, 0);
-        page[0] = static_cast<std::uint8_t>(PageType::table_definition);
-        page[1] = 0x01;
-        const auto free_space = continuation_capacity - used;
-        write_u16(page, free_space_offset,
-                  static_cast<std::uint16_t>(free_space > 8 ? free_space - 8 : 0));
-        write_u32(page, next_page_offset,
-                  position + 1 < continuation_numbers.size()
-                      ? static_cast<std::uint32_t>(continuation_numbers[position + 1])
-                      : 0u);
-        std::copy(rebuilt.begin() + static_cast<std::ptrdiff_t>(begin),
-                  rebuilt.begin() + static_cast<std::ptrdiff_t>(end),
-                  page.begin() + 8);
-        write.pages.emplace_back(continuation_numbers[position], std::move(page));
-    }
-    return write;
+    return pack_definition_stream(file, table_name, table.definition_page_number, page_size,
+                                  continuation_pages, rebuilt, new_definition_size, next_free_page);
 }
 
 const ColumnDefinition* find_column(const TableDefinition& definition, const std::string& name) {
@@ -492,6 +514,164 @@ DefinitionWrite definition_with_added_jet4_index(const PageFile& file,
                                          : std::nullopt});
     return definition_with_added_indexes(file, table.name, table, definition, additions,
                                          next_free_page);
+}
+
+namespace {
+
+// Builds the fixed 25-byte column definition block. The column name is stored separately, after
+// every column block.
+std::vector<std::uint8_t> build_column_definition_block(const Jet4ColumnPlacement& placement) {
+    std::vector<std::uint8_t> block(column_definition_size, 0);
+    block[0] = placement.type_code;
+    write_u32(block, 1, table_definition_magic);
+    write_u16(block, 5, placement.column_number);
+    write_u16(block, 7, placement.variable_table_index);
+    write_u16(block, 9, placement.column_id);
+    block[11] = 0;
+    block[12] = 0;
+    write_u16(block, 13, 0);
+    if (placement.text_sort_order) {
+        write_u16(block, 11, placement.text_sort_order->lcid);
+        block[14] = static_cast<std::uint8_t>(placement.text_sort_order->version);
+    }
+    block[11] = placement.precision;
+    block[12] = placement.scale;
+    block[15] = placement.flags;
+    block[16] = 0;
+    write_u32(block, 17, 0);
+    write_u16(block, 21, placement.fixed_data_offset);
+    write_u16(block, 23, placement.length);
+    return block;
+}
+
+}
+
+// Builds the pages of a definition with one appended column. The new column block and its name are
+// inserted at the end of the column definition names; a long-value column would also need usage-map
+// rows, which this slice does not allocate. Existing rows are not rewritten.
+DefinitionWrite definition_with_added_jet4_column(const PageFile& file,
+                                                  const ReadableTableSchema& table,
+                                                  const TableDefinition& definition,
+                                                  const Jet4ColumnPlacement& placement,
+                                                  const std::string& name,
+                                                  std::uint64_t next_free_page) {
+    if (definition.columns.size() >= maximum_columns_per_table) {
+        unsupported_write(file, table.name, "Table already declares the maximum number of columns");
+    }
+    const std::uint64_t page_size = file.format().page_size;
+    std::vector<std::uint8_t> stream = file.read_page(table.definition_page_number);
+    std::vector<std::uint64_t> continuation_pages;
+    std::uint32_t next_page = read_u32(stream, next_page_offset);
+    while (next_page != 0) {
+        const auto continuation = file.read_page(next_page);
+        continuation_pages.push_back(next_page);
+        stream.insert(stream.end(), continuation.begin() + 8, continuation.end());
+        next_page = read_u32(continuation, next_page_offset);
+    }
+
+    const std::uint32_t definition_size = read_u32(stream, definition_size_offset);
+    if (definition_size < table_definition_header_size || definition_size > stream.size() ||
+        definition.physical_indexes.size() != read_u32(stream, physical_index_count_offset) ||
+        definition.logical_index_count != read_u32(stream, logical_index_count_offset)) {
+        throw_table_error(DatabaseErrorCode::corrupted_file, file, table.name,
+                          "Table definition is inconsistent with its index block");
+    }
+    const std::uint32_t physical_count = static_cast<std::uint32_t>(definition.physical_indexes.size());
+    const std::uint64_t row_counts_end =
+        table_definition_header_size + physical_count * index_row_count_block_size;
+    std::uint64_t names_end = row_counts_end + definition.columns.size() * column_definition_size;
+    for (std::size_t column = 0; column < definition.columns.size(); ++column) {
+        if (names_end + 2 > definition_size) {
+            throw_table_error(DatabaseErrorCode::corrupted_file, file, table.name,
+                              "Column name extends beyond the table definition");
+        }
+        names_end += 2 + read_u16(stream, names_end);
+    }
+    if (names_end + table_definition_trailer_size > definition_size ||
+        stream[definition_size - 2] != 0xff || stream[definition_size - 1] != 0xff) {
+        throw_table_error(DatabaseErrorCode::corrupted_file, file, table.name,
+                          "Table definition does not end with its expected trailer");
+    }
+
+    const auto block = build_column_definition_block(placement);
+    std::vector<std::uint8_t> name_entry;
+    const auto encoded_length = static_cast<std::uint16_t>(name.size() * 2);
+    name_entry.push_back(static_cast<std::uint8_t>(encoded_length & 0xff));
+    name_entry.push_back(static_cast<std::uint8_t>((encoded_length >> 8) & 0xff));
+    for (unsigned char character : name) {
+        name_entry.push_back(character);
+        name_entry.push_back(0);
+    }
+    // A long-value column adds a 10-byte usage-map entry placed after the index names (and after
+    // any existing long-value entries) but before the definition trailer.
+    std::vector<std::uint8_t> long_value_entry;
+    if (placement.long_value_usage_map) {
+        const auto& map = *placement.long_value_usage_map;
+        long_value_entry.resize(10, 0);
+        write_u16(long_value_entry, 0, placement.column_number);
+        long_value_entry[2] = map.owned_row_number;
+        write_u24_le(long_value_entry, 3, map.owned_page_number);
+        long_value_entry[6] = map.free_row_number;
+        write_u24_le(long_value_entry, 7, map.free_page_number);
+    }
+    const auto block_size =
+        static_cast<std::uint32_t>(block.size() + name_entry.size() + long_value_entry.size());
+    const auto new_definition_size = definition_size + block_size;
+
+    // Locate the start of the long-value usage-map area: after the index names, skipping the
+    // existing long-value entries (10 bytes each) up to the trailer.
+    std::uint64_t index_names_end = names_end;
+    for (std::uint32_t index_position = 0; index_position < definition.logical_index_count; ++index_position) {
+        if (index_names_end + 2 > definition_size) {
+            throw_table_error(DatabaseErrorCode::corrupted_file, file, table.name,
+                              "Index name extends beyond the table definition");
+        }
+        index_names_end += 2 + read_u16(stream, index_names_end);
+    }
+    std::uint64_t long_value_area_end = index_names_end;
+    const auto existing_long_values = static_cast<std::uint64_t>(std::count_if(
+        definition.columns.begin(), definition.columns.end(), [](const auto& column) {
+            return column.type == 0x0b || column.type == 0x0c;
+        }));
+    for (std::uint64_t entry = 0; entry < existing_long_values; ++entry) {
+        if (long_value_area_end + 10 > definition_size - table_definition_trailer_size) {
+            throw_table_error(DatabaseErrorCode::corrupted_file, file, table.name,
+                              "Long-value usage map extends beyond the table definition");
+        }
+        long_value_area_end += 10;
+    }
+
+    // Layout: header, row-count blocks, column blocks (new one last), index row-count blocks,
+    // physical index blocks, logical index blocks, column names (new one last), index names,
+    // long-value maps (new one last), trailer.
+    const std::uint64_t column_blocks_end = row_counts_end + definition.columns.size() * column_definition_size;
+    std::vector<std::uint8_t> rebuilt;
+    rebuilt.reserve(stream.size() + block_size);
+    auto append_range = [&](std::uint64_t begin, std::uint64_t end) {
+        rebuilt.insert(rebuilt.end(), stream.begin() + static_cast<std::ptrdiff_t>(begin),
+                       stream.begin() + static_cast<std::ptrdiff_t>(end));
+    };
+    append_range(0, column_blocks_end);
+    rebuilt.insert(rebuilt.end(), block.begin(), block.end());
+    append_range(column_blocks_end, names_end);
+    rebuilt.insert(rebuilt.end(), name_entry.begin(), name_entry.end());
+    append_range(names_end, long_value_area_end);
+    rebuilt.insert(rebuilt.end(), long_value_entry.begin(), long_value_entry.end());
+    // Everything after the long-value maps (trailer and any leftover bytes of the last page)
+    // follows unchanged.
+    append_range(long_value_area_end, stream.size());
+
+    // Header: max column count (41), variable column count (43) and column count (45).
+    write_u32(rebuilt, definition_size_offset, new_definition_size);
+    write_u16(rebuilt, 41, static_cast<std::uint16_t>(definition.maximum_column_count + 1));
+    // Bit 0x01 marks a fixed-length column; anything else is variable-length.
+    if ((placement.flags & 0x01) == 0) {
+        write_u16(rebuilt, 43, static_cast<std::uint16_t>(definition.variable_column_count + 1));
+    }
+    write_u16(rebuilt, 45, static_cast<std::uint16_t>(definition.column_count + 1));
+
+    return pack_definition_stream(file, table.name, table.definition_page_number, page_size,
+                                  continuation_pages, rebuilt, new_definition_size, next_free_page);
 }
 
 // Merges a definition write into the staged pages and registers any appended continuation pages

@@ -520,6 +520,144 @@ std::optional<double> jet4_date_serial(std::string_view text, std::string* error
                            : static_cast<double>(access_days) + day_fraction;
 }
 
+namespace {
+
+// Splits an ISO-8601 "YYYY-MM-DDTHH:MM[:SS[.fffffffff]]" string into its calendar fields. Throws
+// std::invalid_argument on a malformed value.
+struct IsoFields {
+    int year, month, day, hour, minute, second;
+    std::uint64_t nanoseconds;
+};
+
+IsoFields parse_iso_fields(std::string_view text) {
+    const auto fail = [](std::string_view reason) -> std::invalid_argument {
+        return std::invalid_argument("Date value: " + std::string(reason));
+    };
+    const auto number = [&](std::size_t offset, std::size_t count) -> int {
+        int value = 0;
+        for (std::size_t i = 0; i < count; ++i) {
+            if (offset + i >= text.size() || text[offset + i] < '0' || text[offset + i] > '9') {
+                throw fail("has a non-numeric date field");
+            }
+            value = value * 10 + (text[offset + i] - '0');
+        }
+        return value;
+    };
+    if (text.size() < 16 || text[10] != 'T' || text[13] != ':') {
+        throw fail("is not an ISO date-time");
+    }
+    IsoFields fields{};
+    fields.year = number(0, 4);
+    fields.month = number(5, 2);
+    fields.day = number(8, 2);
+    fields.hour = number(11, 2);
+    fields.minute = number(14, 2);
+    fields.second = 0;
+    fields.nanoseconds = 0;
+    std::size_t offset = 16;
+    if (offset < text.size() && text[offset] == ':') {
+        fields.second = number(offset + 1, 2);
+        offset += 3;
+    }
+    if (offset < text.size() && text[offset] == '.') {
+        ++offset;
+        std::size_t digits = 0;
+        while (offset < text.size() && text[offset] >= '0' && text[offset] <= '9') {
+            if (digits >= 9) {
+                throw fail("has more than nine fraction digits");
+            }
+            fields.nanoseconds = fields.nanoseconds * 10 + static_cast<std::uint64_t>(text[offset] - '0');
+            ++digits;
+            ++offset;
+        }
+        for (; digits < 9; ++digits) {
+            fields.nanoseconds *= 10;
+        }
+    }
+    if (offset != text.size()) {
+        throw fail("has trailing characters");
+    }
+    if (fields.month < 1 || fields.month > 12 || fields.day < 1 || fields.day > 31 ||
+        fields.hour > 23 || fields.minute > 59 || fields.second > 59) {
+        throw fail("is outside valid calendar bounds");
+    }
+    return fields;
+}
+
+// Days since 1970-01-01 for a proleptic Gregorian date (Howard Hinnant's days_from_civil).
+std::int64_t days_from_civil(std::int64_t year, std::int64_t month, std::int64_t day) {
+    const std::int64_t shifted_year = year - (month <= 2 ? 1 : 0);
+    const std::int64_t era = (shifted_year >= 0 ? shifted_year : shifted_year - 399) / 400;
+    const std::int64_t year_of_era = shifted_year - era * 400;
+    const std::int64_t day_of_year = (153 * (month + (month > 2 ? -3 : 9)) + 2) / 5 + day - 1;
+    const std::int64_t day_of_era =
+        year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    return era * 146097 + day_of_era - 719468;
+}
+
+// Writes `value` as `count` zero-padded ASCII decimal digits.
+void write_decimal_digits(std::vector<std::uint8_t>& out, std::uint64_t value, int count) {
+    const auto start = out.size();
+    out.resize(start + static_cast<std::size_t>(count));
+    for (int i = count - 1; i >= 0; --i) {
+        out[start + static_cast<std::size_t>(i)] = static_cast<std::uint8_t>('0' + value % 10);
+        value /= 10;
+    }
+}
+
+}  // namespace
+
+std::optional<std::string> decode_extended_date_time(const std::vector<std::uint8_t>& bytes) {
+    return extended_datetime_text(bytes);
+}
+
+std::vector<std::uint8_t> encode_extended_date_time(std::string_view iso8601) {
+    const IsoFields fields = parse_iso_fields(iso8601);
+    constexpr std::int64_t unix_days_at_year_one = -719162;
+    constexpr std::int64_t seconds_per_day = 86400;
+    const std::int64_t unix_days = days_from_civil(fields.year, fields.month, fields.day);
+    const std::int64_t days = unix_days - unix_days_at_year_one;
+    const std::int64_t seconds_of_day =
+        static_cast<std::int64_t>(fields.hour) * 3600 + static_cast<std::int64_t>(fields.minute) * 60 +
+        fields.second;
+    const std::uint64_t centi_micro = fields.nanoseconds / 100;
+    if (days < 0) {
+        throw std::invalid_argument("Date value: is before year 1");
+    }
+    std::vector<std::uint8_t> out;
+    out.reserve(42);
+    write_decimal_digits(out, static_cast<std::uint64_t>(days), 19);
+    out.push_back(':');
+    write_decimal_digits(out, static_cast<std::uint64_t>(seconds_of_day), 12);
+    write_decimal_digits(out, centi_micro, 7);
+    out.push_back(':');
+    out.push_back('7');
+    out.push_back(0);
+    return out;
+}
+
+double encode_short_date_time_serial(std::string_view iso8601) {
+    const IsoFields fields = parse_iso_fields(iso8601);
+    constexpr std::int64_t access_epoch_days_from_unix = -25569;
+    constexpr std::int64_t seconds_per_day = 86400;
+    constexpr std::uint64_t nanoseconds_per_second = 1000000000ull;
+    const std::int64_t unix_days = days_from_civil(fields.year, fields.month, fields.day);
+    const std::int64_t access_days = unix_days - access_epoch_days_from_unix;
+    if (access_days < -657434 || access_days > 2958465) {
+        throw std::invalid_argument("Date value: is outside the Access date range");
+    }
+    const std::uint64_t day_nanoseconds =
+        (static_cast<std::uint64_t>(fields.hour) * 3600 + static_cast<std::uint64_t>(fields.minute) * 60 +
+         static_cast<std::uint64_t>(fields.second)) *
+            nanoseconds_per_second +
+        fields.nanoseconds;
+    const double day_fraction = static_cast<double>(day_nanoseconds) /
+                                (static_cast<double>(seconds_per_day) *
+                                 static_cast<double>(nanoseconds_per_second));
+    return access_days < 0 ? static_cast<double>(access_days) - day_fraction
+                           : static_cast<double>(access_days) + day_fraction;
+}
+
 std::vector<std::uint8_t> read_long_value_bytes(const PageFile& file,
                                                 const std::string& table_name,
                                                 const EncodedTableRow& row,
@@ -910,6 +1048,146 @@ std::int64_t jet4_money_scaled_value(std::string_view text) {
         return std::numeric_limits<std::int64_t>::min();
     }
     return -static_cast<std::int64_t>(magnitude);
+}
+
+std::array<std::uint8_t, 17> jet4_numeric_bytes(std::string_view text,
+                                                std::uint8_t precision,
+                                                std::uint8_t scale) {
+    if (text.empty()) {
+        throw std::invalid_argument("NUMERIC value must be a decimal number");
+    }
+
+    std::size_t index = 0;
+    bool negative = false;
+    if (text[index] == '+' || text[index] == '-') {
+        negative = text[index] == '-';
+        if (++index == text.size()) {
+            throw std::invalid_argument("NUMERIC value must be a decimal number");
+        }
+    }
+
+    std::string digits;
+    digits.reserve(text.size());
+    std::int64_t fraction_digits = 0;
+    bool decimal_separator_seen = false;
+    bool digit_seen = false;
+    for (; index < text.size() && text[index] != 'e' && text[index] != 'E'; ++index) {
+        const char character = text[index];
+        if (character == '.') {
+            if (decimal_separator_seen) {
+                throw std::invalid_argument("NUMERIC value must be a decimal number");
+            }
+            decimal_separator_seen = true;
+            continue;
+        }
+        if (character < '0' || character > '9') {
+            throw std::invalid_argument("NUMERIC value must be a decimal number");
+        }
+        digit_seen = true;
+        digits.push_back(character);
+        if (decimal_separator_seen) {
+            ++fraction_digits;
+        }
+    }
+    if (!digit_seen) {
+        throw std::invalid_argument("NUMERIC value must be a decimal number");
+    }
+
+    bool negative_exponent = false;
+    std::uint64_t exponent = 0;
+    if (index < text.size()) {
+        ++index;
+        if (index < text.size() && (text[index] == '+' || text[index] == '-')) {
+            negative_exponent = text[index] == '-';
+            ++index;
+        }
+        if (index == text.size()) {
+            throw std::invalid_argument("NUMERIC exponent must contain decimal digits");
+        }
+        for (; index < text.size(); ++index) {
+            const char character = text[index];
+            if (character < '0' || character > '9') {
+                throw std::invalid_argument("NUMERIC exponent must contain decimal digits");
+            }
+            const std::uint64_t digit = static_cast<std::uint64_t>(character - '0');
+            if (exponent > (1000000ULL - digit) / 10) {
+                throw std::invalid_argument("NUMERIC exponent is outside the supported range");
+            }
+            exponent = exponent * 10 + digit;
+        }
+    }
+
+    // The value equals `digits * 10^-value_scale`.
+    const std::int64_t exponent_shift =
+        negative_exponent ? -static_cast<std::int64_t>(exponent) : static_cast<std::int64_t>(exponent);
+    if (fraction_digits - exponent_shift > 1000000 || fraction_digits - exponent_shift < -1000000) {
+        throw std::invalid_argument("NUMERIC value is outside the supported range");
+    }
+    const std::int64_t value_scale = fraction_digits - exponent_shift;
+
+    // Scale the digit string to exactly `scale` fractional digits, rejecting any digits that would
+    // be rounded away.
+    const std::int64_t target_scale = static_cast<std::int64_t>(scale);
+    if (value_scale > target_scale) {
+        const std::int64_t drop = value_scale - target_scale;
+        if (drop > static_cast<std::int64_t>(digits.size())) {
+            if (digits.find_first_not_of('0') != std::string::npos) {
+                throw std::invalid_argument("NUMERIC value has non-zero digits beyond the column scale");
+            }
+            digits.clear();
+        } else {
+            const std::size_t retained = digits.size() - static_cast<std::size_t>(drop);
+            if (digits.find_first_not_of('0', retained) != std::string::npos) {
+                throw std::invalid_argument("NUMERIC value has non-zero digits beyond the column scale");
+            }
+            digits.resize(retained);
+        }
+    } else if (value_scale < target_scale) {
+        const std::int64_t pad = target_scale - value_scale;
+        if (pad > static_cast<std::int64_t>(precision) + 1 &&
+            digits.find_first_not_of('0') != std::string::npos) {
+            throw std::invalid_argument("NUMERIC value is outside the column precision");
+        }
+        digits.append(static_cast<std::size_t>(pad), '0');
+    }
+
+    const auto first_significant = digits.find_first_not_of('0');
+    if (first_significant == std::string::npos) {
+        return {}; // Zero: sign byte 0 and an all-zero magnitude.
+    }
+    digits.erase(0, first_significant);
+    if (digits.size() > static_cast<std::size_t>(precision)) {
+        throw std::invalid_argument("NUMERIC value has more significant digits than the column precision");
+    }
+    if (digits.size() > 39) {
+        throw std::invalid_argument("NUMERIC value exceeds the 128-bit storage range");
+    }
+
+    // Build the magnitude as a big-endian 128-bit integer.
+    std::array<std::uint8_t, 16> big_endian{};
+    for (const char digit : digits) {
+        unsigned int carry = static_cast<unsigned int>(digit - '0');
+        for (int byte_index = 15; byte_index >= 0; --byte_index) {
+            const unsigned int value =
+                static_cast<unsigned int>(big_endian[static_cast<std::size_t>(byte_index)]) * 10u + carry;
+            big_endian[static_cast<std::size_t>(byte_index)] = static_cast<std::uint8_t>(value & 0xffu);
+            carry = value >> 8;
+        }
+        if (carry != 0) {
+            throw std::invalid_argument("NUMERIC value exceeds the 128-bit storage range");
+        }
+    }
+
+    // Jet4 stores each 4-byte group little-endian (the inverse of fixNumericByteOrder) and writes
+    // 0x80 for a negative value.
+    std::array<std::uint8_t, 17> encoded{};
+    encoded[0] = negative ? 0x80 : 0x00;
+    for (std::size_t group = 0; group < 4; ++group) {
+        for (std::size_t offset = 0; offset < 4; ++offset) {
+            encoded[1 + group * 4 + offset] = big_endian[group * 4 + (3 - offset)];
+        }
+    }
+    return encoded;
 }
 
 std::array<std::uint8_t, 16> jet4_guid_bytes(std::string_view text) {

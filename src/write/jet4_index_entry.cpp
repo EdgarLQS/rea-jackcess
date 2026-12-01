@@ -5,8 +5,8 @@
 
 #include "../index/jet4_text_key.hpp"
 #include "../page/page_types.hpp"
-#include "../value/text_codec.hpp"
 #include "../value/jet4_value.hpp"
+#include "../value/text_codec.hpp"
 
 #include <algorithm>
 #include <array>
@@ -39,6 +39,8 @@ constexpr std::uint8_t boolean_type = 0x01;
 constexpr std::uint8_t byte_type = 0x02;
 constexpr std::uint8_t short_type = 0x03;
 constexpr std::uint8_t long_type = 0x04;
+constexpr std::uint8_t complex_type = 0x12;
+constexpr std::uint8_t extended_date_type = 0x14;
 constexpr std::uint8_t money_type = 0x05;
 constexpr std::uint8_t float_type = 0x06;
 constexpr std::uint8_t double_type = 0x07;
@@ -814,6 +816,7 @@ struct TreeWriter {
 
         if (!parent.entries.empty()) {
             refresh_path_max(parent_tree);
+            rebalance_node_at(parent_tree);
             return;
         }
         detach_empty_page(parent_tree);
@@ -901,7 +904,148 @@ struct TreeWriter {
             target_path.indices.back() = index - 1;
             refresh_path_max(target_path);
         }
+        rebalance_node_at(parent_path(path));
         return true;
+    }
+
+    // Merges a low-occupancy node with an adjacent sibling under the same parent. The entry
+    // separators are subtree maxima, so the merged node keeps both ordered child ranges and the
+    // parent entry for the removed sibling is discarded.
+    bool merge_underfull_node(TreePath& path) {
+        if (path.pages.size() < 2) {
+            return false;
+        }
+        const std::uint64_t node_page_number = path.pages.back();
+        const ParsedPage& node = page(node_page_number);
+        if (node.leaf || node.entries.empty()) {
+            return false;
+        }
+        const std::uint64_t capacity = entry_capacity(file.format().page_size);
+        const std::uint64_t used = stored_entries_size(
+            node, 0, node.entries.size(), entries_size(node.entries, false));
+        if (used * 2 > capacity) {
+            return false;
+        }
+
+        const std::size_t parent_level = path.pages.size() - 2;
+        const std::uint64_t parent_page_number = path.pages[parent_level];
+        const ParsedPage& parent = page(parent_page_number);
+        const std::size_t index = path.indices[parent_level];
+        if (index >= parent.entries.size() ||
+            parent.entries[index].child_page_number != node_page_number) {
+            invalid(file, "Index parent entry does not reference the underfull node", parent_page_number);
+        }
+        if (parent.entries.size() < 2) {
+            return false;
+        }
+
+        const auto try_merge = [&](std::size_t sibling_index, bool merge_right) {
+            const std::uint64_t sibling_number = parent.entries[sibling_index].child_page_number;
+            const ParsedPage& sibling = page(sibling_number);
+            if (sibling.leaf || sibling.level != node.level || sibling.entries.empty()) {
+                invalid(file, "Index sibling of an underfull node has an incompatible level",
+                        sibling_number);
+            }
+
+            const std::uint64_t target_number = merge_right ? node_page_number : sibling_number;
+            const std::uint64_t source_number = merge_right ? sibling_number : node_page_number;
+            const ParsedPage& target_before = page(target_number);
+            const ParsedPage& source_before = page(source_number);
+            std::vector<Jet4IndexEntry> combined = target_before.entries;
+            combined.insert(combined.end(), source_before.entries.begin(), source_before.entries.end());
+            ParsedPage probe;
+            probe.leaf = false;
+            probe.level = target_before.level;
+            probe.entries = combined;
+            if (!entries_fit(probe, file.format().page_size)) {
+                return false;
+            }
+
+            ParsedPage& target = touch(target_number);
+            target.entries = std::move(combined);
+            target.child_tail_page_number = 0;
+
+            const std::size_t erased_index = merge_right ? sibling_index : index;
+            ParsedPage& updated_parent = touch(parent_page_number);
+            if (erased_index >= updated_parent.entries.size() ||
+                updated_parent.entries[erased_index].child_page_number != source_number) {
+                invalid(file, "Index parent entry does not reference the merged node",
+                        parent_page_number);
+            }
+            updated_parent.entries.erase(updated_parent.entries.begin() +
+                                         static_cast<std::ptrdiff_t>(erased_index));
+            modified_pages.erase(source_number);
+            if (std::find(freed_pages.begin(), freed_pages.end(), source_number) == freed_pages.end()) {
+                freed_pages.push_back(source_number);
+            }
+
+            if (!merge_right) {
+                path.pages.back() = target_number;
+                path.indices.back() = sibling_index;
+            }
+            refresh_path_max(path);
+            return true;
+        };
+
+        if (index + 1 < parent.entries.size() && try_merge(index + 1, true)) {
+            return true;
+        }
+        return index > 0 && try_merge(index - 1, false);
+    }
+
+    // Repairs the current node, then walks toward the root. A single child cannot be merged at
+    // this level, but its parent may itself merge with a sibling at the next level.
+    void rebalance_node_at(TreePath path) {
+        if (path.pages.empty()) {
+            return;
+        }
+        if (path.pages.back() != root_page_number) {
+            while (merge_underfull_node(path)) {
+            }
+            rebalance_node_at(parent_path(path));
+            return;
+        }
+        collapse_root();
+    }
+
+    // The table definition keeps a fixed root page number. Promote its only child into that page
+    // until the root has multiple children or is a leaf again; released child pages are returned
+    // to the caller for Usage Map and global page-map updates.
+    void collapse_root() {
+        while (true) {
+            const ParsedPage& root = page(root_page_number);
+            if (root.leaf || root.entries.size() != 1) {
+                return;
+            }
+            const std::uint64_t child_page_number = root.entries.front().child_page_number;
+            if (child_page_number == 0 || child_page_number == root_page_number) {
+                invalid(file, "Index root has an invalid sole child", root_page_number);
+            }
+            ParsedPage promoted = page(child_page_number);
+            if (promoted.level + 1 != root.level) {
+                invalid(file, "Index root child has an inconsistent level", child_page_number);
+            }
+            promoted.page_number = root_page_number;
+            if (promoted.leaf) {
+                if (promoted.previous_page_number != 0) {
+                    touch(promoted.previous_page_number).next_page_number =
+                        static_cast<std::uint32_t>(root_page_number);
+                }
+                if (promoted.next_page_number != 0) {
+                    touch(promoted.next_page_number).previous_page_number =
+                        static_cast<std::uint32_t>(root_page_number);
+                }
+            } else {
+                promoted.previous_page_number = 0;
+                promoted.next_page_number = 0;
+            }
+            touch(root_page_number) = std::move(promoted);
+            modified_pages.erase(child_page_number);
+            modified_pages.insert(root_page_number);
+            if (std::find(freed_pages.begin(), freed_pages.end(), child_page_number) == freed_pages.end()) {
+                freed_pages.push_back(child_page_number);
+            }
+        }
     }
 
     void remove(const Jet4IndexEntry& entry) {
@@ -952,6 +1096,9 @@ struct TreeWriter {
                 return;
             }
             refresh_path_max(path);
+            if (path.pages.size() > 1) {
+                rebalance_node_at(parent_path(path));
+            }
             return;
         }
         detach_empty_page(path);
@@ -1047,6 +1194,8 @@ bool jet4_index_key_type_supported(std::uint8_t type_code) noexcept {
         case double_type:
         case jet4_binary_type_code:
         case guid_type:
+        case complex_type:  // ACE complex columns index their int32 foreign key.
+        case extended_date_type:
             return true;
         default:
             return false;
@@ -1086,10 +1235,11 @@ std::vector<std::uint8_t> encode_jet4_index_key(std::uint8_t type_code, const Va
             return encode_integer_key({static_cast<std::uint8_t>((raw >> 8) & 0xff),
                                        static_cast<std::uint8_t>(raw & 0xff)});
         }
-        case long_type: {
+        case long_type:
+        case complex_type: {
             const auto* long_value = std::get_if<std::int32_t>(&value);
             if (long_value == nullptr) {
-                throw std::invalid_argument("LONG index key requires an int32 value");
+                throw std::invalid_argument("LONG/complex index key requires an int32 value");
             }
             const auto raw = static_cast<std::uint32_t>(*long_value);
             return encode_integer_key({static_cast<std::uint8_t>((raw >> 24) & 0xff),
@@ -1249,6 +1399,24 @@ std::vector<std::uint8_t> truncate_jet4_index_key(std::vector<std::uint8_t> key)
     return key;
 }
 
+std::vector<std::uint8_t> encode_jet4_text_key(const Jet4TextSortOrder& sort_order,
+                                               std::string_view text,
+                                               bool descending) {
+    const auto units = utf8_to_utf16(text, text.size(), "Text index key exceeds its UTF-16 limit");
+    if (!jet4_text_sort_order_supported(sort_order)) {
+        throw std::invalid_argument("Unsupported Jet4 text sort order for an index key");
+    }
+    if (sort_order.lcid == 1033) {
+        if (sort_order.version == 1) {
+            return encode_jet4_general_key(units, descending);
+        }
+        if (sort_order.version == 0xff) {
+            return encode_jet4_general97_key(units, descending);
+        }
+    }
+    return encode_jet4_general_legacy_key(units, descending);
+}
+
 bool jet4_index_key_supported(const ColumnDefinition& column) noexcept {
     if (column.type != text_type && column.type != memo_type) {
         return jet4_index_key_type_supported(column.type);
@@ -1261,6 +1429,32 @@ std::vector<std::uint8_t> encode_jet4_index_key(const ColumnDefinition& column,
                                                 bool descending) {
     if (!jet4_index_key_supported(column)) {
         throw std::invalid_argument("Unsupported Jet4 index key column type or text sort order");
+    }
+    // EXT_DATE_TIME keys: the 42-byte ASCII cell split into 8-byte blocks separated by TAB, then
+    // the last two data bytes and the 7-byte trailer (all bytes flipped for descending).
+    if (column.type == extended_date_type) {
+        if (std::holds_alternative<std::monostate>(value)) {
+            return {static_cast<std::uint8_t>(descending ? 0xff : 0x00)};
+        }
+        const auto* date = std::get_if<DateTimeValue>(&value);
+        if (date == nullptr) {
+            throw std::invalid_argument("EXT_DATE_TIME index key requires a DateTimeValue");
+        }
+        std::vector<std::uint8_t> bytes = encode_extended_date_time(date->iso8601);
+        const std::array<std::uint8_t, 7> trailer{0, 0, 0, 0, 0, 0, 2};
+        std::vector<std::uint8_t> key;
+        if (descending) {
+            for (auto& b : bytes) b = static_cast<std::uint8_t>(~b);
+        }
+        for (int block = 0; block < 5; ++block) {
+            key.insert(key.end(), bytes.begin() + block * 8, bytes.begin() + block * 8 + 8);
+            key.push_back(0x09);
+        }
+        key.insert(key.end(), bytes.begin() + 40, bytes.begin() + 42);
+        for (std::uint8_t b : trailer) {
+            key.push_back(descending ? static_cast<std::uint8_t>(~b) : b);
+        }
+        return key;
     }
     if (column.type == text_type || column.type == memo_type) {
         if (std::holds_alternative<std::monostate>(value)) {
@@ -1287,16 +1481,7 @@ std::vector<std::uint8_t> encode_jet4_index_key(const ColumnDefinition& column,
             throw std::invalid_argument("MEMO index key requires text");
         }
 
-        const auto units = utf8_to_utf16(text, text.size(), "Text index key exceeds its UTF-16 limit");
-        if (column.text_sort_order->lcid == 1033) {
-            if (column.text_sort_order->version == 1) {
-                return encode_jet4_general_key(units, descending);
-            }
-            if (column.text_sort_order->version == 0xff) {
-                return encode_jet4_general97_key(units, descending);
-            }
-        }
-        return encode_jet4_general_legacy_key(units, descending);
+        return encode_jet4_text_key(*column.text_sort_order, text, descending);
     }
 
     auto key = encode_jet4_index_key(column.type, value);
