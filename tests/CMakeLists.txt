@@ -184,6 +184,15 @@ foreach(create_table_format v2000 v2003)
         COMMAND rea_jackcess_create_table_tests ${create_table_format})
 endforeach()
 
+# A calculated column ([DateNormal]) plus a sparse variable-column layout, on the upstream V2019
+# sample (local-only; skips when absent).
+add_executable(rea_jackcess_calculated_write_tests calculated_write_test.cpp)
+target_link_libraries(rea_jackcess_calculated_write_tests PRIVATE rea_jackcess::core)
+add_test(NAME calculated_write
+    COMMAND rea_jackcess_calculated_write_tests
+            "${PROJECT_SOURCE_DIR}/test_data_only_read/upstream-jetdb/extDateTestV2019.accdb")
+set_tests_properties(calculated_write PROPERTIES SKIP_RETURN_CODE 77)
+
 # ACE EXT_DATE_TIME / SHORT_DATE_TIME encoding round-trips.
 add_executable(rea_jackcess_extended_date_tests extended_date_test.cpp)
 target_link_libraries(rea_jackcess_extended_date_tests PRIVATE rea_jackcess::core)

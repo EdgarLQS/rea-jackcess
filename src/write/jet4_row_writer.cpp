@@ -173,11 +173,13 @@ std::uint64_t fixed_row_data_size(const PageFile& file,
                                   const ReadableTableSchema& table,
                                   const TableDefinition& definition,
                                   bool preserve_raw = false) {
+    // The header's maximum column count may exceed the number of defined columns (Access leaves it
+    // optimistic after a delete); the defined columns themselves must still be contiguous.
     if (definition.maximum_column_count == 0 ||
-        definition.maximum_column_count != definition.columns.size()) {
+        definition.maximum_column_count < definition.columns.size()) {
         unsupported_table_write(file,
                                 table.name,
-                                "Row writing requires a dense schema without deleted columns");
+                                "Row writing requires a header column count covering every column");
     }
     std::uint64_t data_size = 0;
     std::vector<const ColumnDefinition*> variable_columns(definition.variable_column_count, nullptr);
@@ -231,6 +233,15 @@ std::uint64_t fixed_row_data_size(const PageFile& file,
             data_size += 42;
             continue;
         }
+        // A calculated column is stored as a variable-length cell (its wrapped result).
+        if (column.calculated && (column.flags & 0x01) == 0) {
+            if (column.variable_table_index >= variable_columns.size() ||
+                variable_columns[column.variable_table_index] != nullptr) {
+                unsupported_column_write(file, table, column, "Calculated column has an invalid variable slot");
+            }
+            variable_columns[column.variable_table_index] = &column;
+            continue;
+        }
         const auto* fixed_type = jet4_fixed_type(column.type);
         const auto* variable_type = jet4_variable_type(column.type);
         if ((fixed_type == nullptr) == (variable_type == nullptr)) {
@@ -282,9 +293,12 @@ std::uint64_t fixed_row_data_size(const PageFile& file,
         }
         variable_columns[column.variable_table_index] = &column;
     }
-    if (std::any_of(variable_columns.begin(), variable_columns.end(), [](const auto* column) {
-            return column == nullptr;
-        })) {
+    // Deleted variable-length columns (indicated by an optimistic header count) leave unused slots
+    // in the offset table; a dense schema with holes stays rejected as a malformed layout.
+    const bool has_deleted_columns = definition.maximum_column_count > definition.columns.size();
+    if (!has_deleted_columns &&
+        std::any_of(variable_columns.begin(), variable_columns.end(),
+                    [](const auto* column) { return column == nullptr; })) {
         unsupported_table_write(file, table.name, "Variable-column indexes are not contiguous");
     }
     return data_size;
@@ -904,11 +918,12 @@ EncodedRow encode_row(const PageFile& file,
         variable_offsets.resize(variable_columns.size());
         for (std::size_t index = 0; index < variable_columns.size(); ++index) {
             if (variable_columns[index] == nullptr) {
-                throw_table_error(DatabaseErrorCode::corrupted_file,
-                                  file,
-                                  table.name,
-                                  "Variable-column indexes are not contiguous",
-                                  table.definition_page_number);
+                // A deleted variable column: record the current offset so it spans no bytes.
+                variable_offsets[index] = static_cast<std::uint16_t>(row.size());
+                if (row.size() > std::numeric_limits<std::uint16_t>::max()) {
+                    unsupported_table_write(file, table.name, "Encoded row exceeds Jet4 variable-column offset limits");
+                }
+                continue;
             }
             if (row.size() > std::numeric_limits<std::uint16_t>::max()) {
                 unsupported_table_write(file, table.name, "Encoded row exceeds Jet4 variable-column offset limits");
@@ -3216,7 +3231,10 @@ void validate_column_rules(const PageFile& file, const ReadableTableSchema& tabl
                             return row[c];
                         }
                     }
-                    return std::monostate{};
+                    // An unresolved reference (e.g. a bare token such as "Infinity") is an
+                    // unsupported rule, not a NULL value.
+                    throw std::invalid_argument("Validation rule references unknown column '" +
+                                                std::string(name) + "'");
                 };
                 // A rule without a leading [Column] reference applies to the current column, so
                 // qualify it with the column name before evaluation.
