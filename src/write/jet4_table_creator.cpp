@@ -152,7 +152,7 @@ void validate_table_builder(const std::filesystem::path& path,
         if (jet4_fixed_type(column.type()) == nullptr && jet4_variable_type(column.type()) == nullptr &&
             !jet4_is_boolean_type(column.type())) {
             unsupported_operation(path,
-                                 "Initial Jet4 table creation currently supports BOOLEAN, BYTE, SHORT, LONG, MONEY, SINGLE, DOUBLE, SHORT_DATE_TIME, GUID, TEXT, BINARY, MEMO, and OLE columns only");
+                                 "Initial table creation supports BOOLEAN, BYTE, SHORT, LONG, MONEY, SINGLE, DOUBLE, SHORT_DATE_TIME, GUID, TEXT, BINARY, MEMO, OLE, LONG LONG, EXT_DATE_TIME, and BIG_BINARY columns only");
         }
         if (column.text_sort_order() && column.type() != DataType::text &&
             column.type() != DataType::memo) {

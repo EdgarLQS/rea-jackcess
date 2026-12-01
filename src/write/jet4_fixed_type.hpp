@@ -23,6 +23,8 @@ inline constexpr std::uint8_t jet4_date_type_code = 0x08;
 inline constexpr std::uint8_t jet4_guid_type_code = 0x0f;
 // ACE-only LONG LONG (8-byte signed integer); not creatable in a Jet4 V2000/V2003 file.
 inline constexpr std::uint8_t jet4_big_int_type_code = 0x13;
+// ACE-only EXT_DATE_TIME: a fixed 42-byte ASCII cell (days:seconds:centi-microseconds).
+inline constexpr std::uint8_t jet4_ext_date_type_code = 0x14;
 
 struct Jet4FixedType {
     DataType public_type;
@@ -30,7 +32,7 @@ struct Jet4FixedType {
     std::uint16_t byte_size;
 };
 
-inline constexpr std::array<Jet4FixedType, 9> jet4_fixed_types{{
+inline constexpr std::array<Jet4FixedType, 10> jet4_fixed_types{{
     {DataType::byte, jet4_byte_type_code, 1},
     {DataType::int16, jet4_short_type_code, 2},
     {DataType::int32, jet4_long_type_code, 4},
@@ -40,6 +42,7 @@ inline constexpr std::array<Jet4FixedType, 9> jet4_fixed_types{{
     {DataType::short_date_time, jet4_date_type_code, 8},
     {DataType::guid, jet4_guid_type_code, 16},
     {DataType::int64, jet4_big_int_type_code, 8},
+    {DataType::extended_date_time, jet4_ext_date_type_code, 42},
 }};
 
 inline bool jet4_is_boolean_type(DataType type) noexcept {

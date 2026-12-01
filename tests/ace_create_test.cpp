@@ -103,6 +103,39 @@ void test_create_ace(const std::filesystem::path& path, DatabaseFormat format, F
     }
 }
 
+void test_ace_ext_and_big_types(const std::filesystem::path& path) {
+    std::filesystem::remove(path);
+    {
+        auto database = Database::create(
+            path, DatabaseFormat::v2019,
+            {TableBuilder("T")
+                 .add_column(ColumnBuilder("Id", DataType::int32).with_auto_number())
+                 .add_column(ColumnBuilder("When", DataType::extended_date_time))
+                 .add_column(ColumnBuilder("Blob", DataType::big_binary))});
+        check(database.tables().size() > 0, "the ACE type table was not created");
+    }
+    {
+        auto database = Database::open(path, DatabaseOpenMode::read_write);
+        auto table = find_table(database, "T");
+        std::vector<std::uint8_t> bytes(16);
+        for (std::size_t i = 0; i < bytes.size(); ++i) {
+            bytes[i] = static_cast<std::uint8_t>(i);
+        }
+        table.add_row({std::monostate{},
+                       rea_jackcess::DateTimeValue{"2020-05-06T07:08:09.1234567"},
+                       rea_jackcess::BlobValue{bytes}});
+    }
+    auto database = Database::open(path);
+    auto table = find_table(database, "T");
+    auto cursor = table.rows();
+    const auto row = cursor.next();
+    check(row.has_value(), "the ACE type row was not written");
+    const auto& when = std::get<rea_jackcess::DateTimeValue>(row->at(1));
+    check(when.iso8601.rfind("2020-05-06T07:08:09", 0) == 0, "EXT_DATE_TIME did not round-trip");
+    const auto& blob = std::get<rea_jackcess::BlobValue>(row->at(2));
+    check(blob.bytes.size() == 16 && blob.bytes[15] == 15, "BIG_BINARY did not round-trip");
+}
+
 void test_create_ace_empty(const std::filesystem::path& path, DatabaseFormat format, FileFormat expected) {
     std::filesystem::remove(path);
     {
@@ -126,6 +159,7 @@ int main() {
                         FileFormat::v2016);
         test_create_ace(directory.file("ace-create-v2019.accdb"), DatabaseFormat::v2019,
                         FileFormat::v2019);
+        test_ace_ext_and_big_types(directory.file("ace-types.accdb"));
         test_create_ace_empty(directory.file("ace-empty-v2007.accdb"), DatabaseFormat::v2007,
                               FileFormat::v2007);
         test_create_ace_empty(directory.file("ace-empty-v2010.accdb"), DatabaseFormat::v2010,

@@ -27,6 +27,11 @@ ColumnBuilder& ColumnBuilder::with_auto_number(bool enabled) noexcept {
     return *this;
 }
 
+ColumnBuilder& ColumnBuilder::with_length(std::uint16_t length) noexcept {
+    length_ = length;
+    return *this;
+}
+
 const std::string& ColumnBuilder::name() const noexcept {
     return name_;
 }
@@ -49,6 +54,10 @@ const std::optional<std::uint8_t>& ColumnBuilder::scale() const noexcept {
 
 bool ColumnBuilder::auto_number() const noexcept {
     return auto_number_;
+}
+
+const std::optional<std::uint16_t>& ColumnBuilder::length() const noexcept {
+    return length_;
 }
 
 TableBuilder::TableBuilder(std::string name) : name_(std::move(name)) {}

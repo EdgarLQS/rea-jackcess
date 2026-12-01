@@ -70,6 +70,9 @@ public:
     // generation and counter maintenance follow Jet4/Jet4 V2000/V2003 (see Table::add_row).
     // The optional flag (default true) sets the state.
     ColumnBuilder& with_auto_number(bool enabled = true) noexcept;
+    // Declares a BIG_BINARY column's fixed storage length in bytes (1-65535). Ignored for other
+    // column types. BIG_BINARY values must match this length exactly.
+    ColumnBuilder& with_length(std::uint16_t length) noexcept;
     // The declared column name.
     const std::string& name() const noexcept;
     // The declared logical type.
@@ -82,6 +85,8 @@ public:
     const std::optional<std::uint8_t>& scale() const noexcept;
     // Whether the column is declared as an AutoNumber.
     bool auto_number() const noexcept;
+    // The declared BIG_BINARY length, or nullopt when none was set.
+    const std::optional<std::uint16_t>& length() const noexcept;
 
 private:
     std::string name_;
@@ -90,6 +95,7 @@ private:
     std::optional<std::uint8_t> precision_;
     std::optional<std::uint8_t> scale_;
     bool auto_number_ = false;
+    std::optional<std::uint16_t> length_;
 };
 
 // One column of a multi-column index definition: which column and its sort direction.

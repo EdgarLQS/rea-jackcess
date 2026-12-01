@@ -12,6 +12,8 @@ inline constexpr std::uint8_t jet4_text_type_code = 0x0a;
 inline constexpr std::uint8_t jet4_ole_type_code = 0x0b;
 inline constexpr std::uint8_t jet4_memo_type_code = 0x0c;
 inline constexpr std::uint8_t jet4_numeric_type_code = 0x10;
+// ACE BIG_BINARY: a variable-length binary blob with a 3992-byte maximum.
+inline constexpr std::uint8_t jet4_big_binary_type_code = 0x11;
 
 // Maps a variable-length column type to its stored Jet type code and default maximum byte size
 // (0 means "unbounded / long value", i.e. stored in LVAL pages).
@@ -21,8 +23,9 @@ struct Jet4VariableType {
     std::uint16_t maximum_byte_size; // Default maximum length in bytes (0 = unbounded).
 };
 
-inline constexpr std::array<Jet4VariableType, 5> jet4_variable_types{{
+inline constexpr std::array<Jet4VariableType, 6> jet4_variable_types{{
     {DataType::binary, jet4_binary_type_code, 255},
+    {DataType::big_binary, jet4_big_binary_type_code, 3992},
     {DataType::text, jet4_text_type_code, 510},
     {DataType::ole, jet4_ole_type_code, 0},
     {DataType::memo, jet4_memo_type_code, 0},
