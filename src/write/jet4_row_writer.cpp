@@ -19,6 +19,7 @@
 #include "../page/page_writer.hpp"
 #include "../value/jet4_value.hpp"
 #include "../value/text_codec.hpp"
+#include "../expression/expression.hpp"
 
 #include <algorithm>
 #include <array>
@@ -2394,6 +2395,67 @@ std::optional<std::string> date_only_default_to_iso8601(std::string_view express
     return std::string(year_text) + "-" + padded_month + "-" + padded_day + "T00:00";
 }
 
+// Current local time as the ISO-8601 text Now()/Date() produce ("YYYY-MM-DDTHH:MM").
+std::string current_iso8601() {
+    const auto now = std::chrono::system_clock::now();
+    const auto seconds = std::chrono::duration_cast<std::chrono::seconds>(now.time_since_epoch()).count();
+    const std::time_t local = static_cast<std::time_t>(seconds);
+    std::tm broken{};
+    localtime_r(&local, &broken);
+    char buffer[32];
+    std::strftime(buffer, sizeof(buffer), "%Y-%m-%dT%H:%M", &broken);
+    return std::string(buffer);
+}
+
+// Converts an evaluated expression value to the storage type of a default-valued column.
+bool expression_truthy(const Value& v) {
+    if (auto* b = std::get_if<bool>(&v)) return *b;
+    if (std::holds_alternative<std::monostate>(v)) return false;
+    return true;
+}
+double expression_number(const Value& v) {
+    if (auto* i = std::get_if<std::int8_t>(&v)) return *i;
+    if (auto* i = std::get_if<std::int16_t>(&v)) return *i;
+    if (auto* i = std::get_if<std::int32_t>(&v)) return *i;
+    if (auto* i = std::get_if<std::int64_t>(&v)) return static_cast<double>(*i);
+    if (auto* f = std::get_if<float>(&v)) return *f;
+    if (auto* d = std::get_if<double>(&v)) return *d;
+    if (auto* d = std::get_if<DecimalValue>(&v)) return std::stod(d->text);
+    if (auto* s = std::get_if<std::string>(&v)) return std::stod(*s);
+    throw std::invalid_argument("Expression: default value is not numeric");
+}
+std::string expression_number_text(const Value& v) {
+    if (auto* d = std::get_if<DecimalValue>(&v)) return d->text;
+    const double number = expression_number(v);
+    if (number == std::floor(number) && std::abs(number) < 1e15) {
+        return std::to_string(static_cast<std::int64_t>(number)) + ".0000";
+    }
+    char buffer[64];
+    std::snprintf(buffer, sizeof(buffer), "%.4f", number);
+    return std::string(buffer);
+}
+Value expression_to_text_column(const PageFile& file, const ReadableTableSchema& table,
+                                const ColumnDefinition& column, const Value& v) {
+    std::string text;
+    if (auto* s = std::get_if<std::string>(&v)) text = *s;
+    else if (auto* m = std::get_if<MemoValue>(&v)) text = m->text;
+    else if (auto* b = std::get_if<bool>(&v)) text = *b ? "True" : "False";
+    else if (std::holds_alternative<std::monostate>(v)) return {};
+    else if (auto* d = std::get_if<DecimalValue>(&v)) text = d->text;
+    else if (std::holds_alternative<std::int8_t>(v) || std::holds_alternative<std::int16_t>(v) ||
+             std::holds_alternative<std::int32_t>(v) || std::holds_alternative<std::int64_t>(v) ||
+             std::holds_alternative<float>(v) || std::holds_alternative<double>(v)) {
+        const double number = expression_number(v);
+        text = (number == std::floor(number) && std::abs(number) < 1e15)
+                   ? std::to_string(static_cast<std::int64_t>(number))
+                   : std::to_string(number);
+    } else {
+        unsupported_column_write(file, table, column, "Expression: default value is not text-compatible");
+    }
+    if (column.type == 0x0c) return MemoValue{std::move(text), {}};
+    return text;
+}
+
 Value evaluate_column_default(const PageFile& file, const ReadableTableSchema& table,
                               const ColumnDefinition& column) {
     auto expression = trim_expression(*column.default_expression);
@@ -2416,73 +2478,9 @@ Value evaluate_column_default(const PageFile& file, const ReadableTableSchema& t
         if (keyword == "true" || keyword == "yes" || keyword == "-1") return true;
         if (keyword == "false" || keyword == "no" || keyword == "0") return false;
     }
-    if (column.type == 0x0a || column.type == 0x0c) {
-        // Text default values may concatenate literals with `&` (e.g. ="FOO " & "BAR"), which
-        // Jackcess evaluates when expression evaluation is enabled.
-        std::string concatenated;
-        std::size_t position = 0;
-        bool saw_concat = false;
-        while (position < expression.size()) {
-            while (position < expression.size() &&
-                   (expression[position] == ' ' || expression[position] == '\t')) {
-                ++position;
-            }
-            if (position >= expression.size()) {
-                break;
-            }
-            const char quote = expression[position];
-            if (quote == '"' || quote == char{39}) {
-                ++position;
-                while (true) {
-                    if (position >= expression.size()) {
-                        unsupported_column_write(file, table, column, "Unterminated text default literal");
-                    }
-                    if (expression[position] == quote) {
-                        if (position + 1 < expression.size() && expression[position + 1] == quote) {
-                            concatenated.push_back(quote);
-                            position += 2;
-                            continue;
-                        }
-                        ++position;
-                        break;
-                    }
-                    concatenated.push_back(expression[position]);
-                    ++position;
-                }
-            } else {
-                const auto end = expression.find('&', position);
-                const auto token = trim_expression(expression.substr(
-                    position, end == std::string::npos ? std::string::npos : end - position));
-                if (token.empty() || !std::all_of(token.begin(), token.end(), [](unsigned char c) {
-                        return (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '+';
-                    })) {
-                    unsupported_column_write(file, table, column, "Unsupported text default expression");
-                }
-                concatenated.append(token);
-                position = end == std::string::npos ? expression.size() : end;
-            }
-            while (position < expression.size() &&
-                   (expression[position] == ' ' || expression[position] == '\t')) {
-                ++position;
-            }
-            if (position < expression.size()) {
-                if (expression[position] != '&') {
-                    unsupported_column_write(file, table, column, "Unsupported text default expression");
-                }
-                saw_concat = true;
-                ++position;
-            }
-        }
-        if (saw_concat) {
-            if (column.type == 0x0c) {
-                return MemoValue{std::move(concatenated), {}};
-            }
-            return concatenated;
-        }
-    }
     if ((column.type == 0x0a || column.type == 0x0c) && expression.size() >= 2 &&
         (expression.front() == '"' || expression.front() == char{39}) &&
-        expression.back() == expression.front()) {
+        expression.back() == expression.front() && expression.find('&') == std::string_view::npos) {
         std::string text;
         for (std::size_t i = 1; i + 1 < expression.size(); ++i) {
             if (expression[i] == expression.front()) {
@@ -2557,6 +2555,32 @@ Value evaluate_column_default(const PageFile& file, const ReadableTableSchema& t
                 return static_cast<std::int8_t>(static_cast<std::uint8_t>(number));
             }
         }
+    }
+    // Fall back to the general expression evaluator (operators, functions, concatenation) and
+    // coerce the result to the column's storage type.
+    Value evaluated;
+    try {
+        evaluated = evaluate_expression(*column.default_expression, {}, current_iso8601());
+    } catch (const std::invalid_argument& error) {
+        unsupported_column_write(file, table, column, error.what());
+    }
+    if (std::holds_alternative<std::monostate>(evaluated)) {
+        return {};
+    }
+    switch (column.type) {
+        case 0x0a:  // TEXT
+        case 0x0c:  // MEMO
+            return expression_to_text_column(file, table, column, evaluated);
+        case 0x01:  // BOOLEAN
+            return expression_truthy(evaluated);
+        case 0x02: return static_cast<std::int8_t>(expression_number(evaluated));
+        case 0x03: return static_cast<std::int16_t>(expression_number(evaluated));
+        case 0x04: return static_cast<std::int32_t>(expression_number(evaluated));
+        case 0x05: return DecimalValue{expression_number_text(evaluated)};
+        case 0x06: return static_cast<float>(expression_number(evaluated));
+        case 0x07: return expression_number(evaluated);
+        default:
+            break;
     }
     unsupported_column_write(file, table, column, "Unsupported default expression");
 }
@@ -3068,49 +3092,78 @@ void validate_column_rules(const PageFile& file, const ReadableTableSchema& tabl
             });
             if (comparison == std::end(operators) ||
                 (!integer_column && !floating_column && !money_column)) {
-                unsupported_column_write(file, table, column, "Unsupported column validation rule");
-            }
-            auto literal = rule.substr(comparison->size());
-            const auto compare = [&](auto value, auto limit) {
-                if (*comparison == "<=") return value <= limit;
-                if (*comparison == ">=") return value >= limit;
-                if (*comparison == "<>") return value != limit;
-                if (*comparison == "=") return value == limit;
-                if (*comparison == "<") return value < limit;
-                return value > limit;
-            };
-            if (integer_column) {
-                const auto limit = parse_integer_token(literal);
-                if (!limit || !trim_expression(literal).empty()) {
-                    unsupported_column_write(file, table, column, "Expected an integer validation operand");
+                // Text and full-expression rules (Like, ="abc", <>, functions) go to the evaluator,
+                // which resolves [Column] references against the row being validated.
+                const auto resolve = [&](std::string_view name) -> Value {
+                    for (std::size_t c = 0; c < definition.columns.size() && c < row.size(); ++c) {
+                        if (ascii_equal_ignore_case(definition.columns[c].name, name)) {
+                            return row[c];
+                        }
+                    }
+                    return std::monostate{};
+                };
+                // A rule without a leading [Column] reference applies to the current column, so
+                // qualify it with the column name before evaluation.
+                std::string qualified;
+                const auto& raw_rule = *column.validation_rule;
+                const bool starts_with_reference =
+                    trim_expression(raw_rule).empty() || trim_expression(raw_rule).front() == '[';
+                if (starts_with_reference) {
+                    qualified = raw_rule;
+                } else {
+                    qualified = "[" + column.name + "] " + raw_rule;
                 }
-                if (const auto value = integer_value()) {
-                    accepted = compare(*value, *limit);
+                Value outcome;
+                try {
+                    outcome = evaluate_expression(qualified, resolve, current_iso8601());
+                } catch (const std::invalid_argument& error) {
+                    unsupported_column_write(file, table, column, error.what());
                 }
-            } else if (floating_column) {
-                const auto limit = parse_floating_validation_token(literal);
-                if (!limit || !trim_expression(literal).empty()) {
-                    unsupported_column_write(file, table, column,
-                                             "Expected a finite numeric validation operand");
-                }
-                if (const auto value = floating_value_for_validation(row[i])) {
-                    accepted = compare(*value, *limit);
-                }
+                accepted = std::holds_alternative<bool>(outcome) ? std::get<bool>(outcome)
+                                                                  : (!std::holds_alternative<std::monostate>(outcome));
             } else {
-                const auto limit = parse_decimal_validation_token(literal);
-                if (!limit || !trim_expression(literal).empty()) {
-                    unsupported_column_write(file, table, column,
-                                             "Expected a finite decimal validation operand");
-                }
-                if (const auto value = decimal_value_for_validation(row[i])) {
-                    const int order = compare_decimal_validation_numbers(*value, *limit);
-                    if (*comparison == "<=") accepted = order <= 0;
-                    if (*comparison == ">=") accepted = order >= 0;
-                    if (*comparison == "<>") accepted = order != 0;
-                    if (*comparison == "=") accepted = order == 0;
-                    if (*comparison == "<") accepted = order < 0;
-                    if (*comparison == ">") accepted = order > 0;
-                }
+                    auto literal = rule.substr(comparison->size());
+                const auto compare = [&](auto value, auto limit) {
+                    if (*comparison == "<=") return value <= limit;
+                    if (*comparison == ">=") return value >= limit;
+                    if (*comparison == "<>") return value != limit;
+                    if (*comparison == "=") return value == limit;
+                    if (*comparison == "<") return value < limit;
+                    return value > limit;
+                };
+                if (integer_column) {
+                    const auto limit = parse_integer_token(literal);
+                    if (!limit || !trim_expression(literal).empty()) {
+                        unsupported_column_write(file, table, column, "Expected an integer validation operand");
+                    }
+                    if (const auto value = integer_value()) {
+                        accepted = compare(*value, *limit);
+                    }
+                } else if (floating_column) {
+                    const auto limit = parse_floating_validation_token(literal);
+                    if (!limit || !trim_expression(literal).empty()) {
+                        unsupported_column_write(file, table, column,
+                                                 "Expected a finite numeric validation operand");
+                    }
+                    if (const auto value = floating_value_for_validation(row[i])) {
+                        accepted = compare(*value, *limit);
+                    }
+                } else {
+                    const auto limit = parse_decimal_validation_token(literal);
+                    if (!limit || !trim_expression(literal).empty()) {
+                        unsupported_column_write(file, table, column,
+                                                 "Expected a finite decimal validation operand");
+                    }
+                    if (const auto value = decimal_value_for_validation(row[i])) {
+                        const int order = compare_decimal_validation_numbers(*value, *limit);
+                        if (*comparison == "<=") accepted = order <= 0;
+                        if (*comparison == ">=") accepted = order >= 0;
+                        if (*comparison == "<>") accepted = order != 0;
+                        if (*comparison == "=") accepted = order == 0;
+                        if (*comparison == "<") accepted = order < 0;
+                        if (*comparison == ">") accepted = order > 0;
+                    }
+            }
             }
         }
         if (!accepted) {

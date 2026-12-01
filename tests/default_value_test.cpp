@@ -116,6 +116,57 @@ void test_text_concat_default(const std::filesystem::path& path, DatabaseFormat 
     }
 }
 
+void test_expression_default(const std::filesystem::path& path, DatabaseFormat format) {
+    std::filesystem::remove(path);
+    Database::create(path, format,
+                     {TableBuilder("E")
+                          .add_column(ColumnBuilder("Id", DataType::int32).with_auto_number())
+                          .add_column("A", DataType::int32)
+                          .add_column("B", DataType::text)});
+    {
+        auto database = Database::open(path, DatabaseOpenMode::read_write);
+        auto table = find_table(database, "E");
+        set_column_default(table, "A", "IIf(1 > 2, 10, 20) + 5");
+        set_column_default(table, "B", "UCase(\"ab\") & Len(\"xyz\")");
+        table.add_row({std::monostate{}, std::monostate{}, std::monostate{}});
+    }
+    auto database = Database::open(path);
+    auto table = find_table(database, "E");
+    auto cursor = table.rows();
+    const auto row = cursor.next();
+    check(row && std::get<std::int32_t>(row->at(1)) == 25, "the expression numeric default did not evaluate");
+    check(row && std::get<std::string>(row->at(2)) == "AB3", "the expression text default did not evaluate");
+}
+
+void test_text_validation_rule(const std::filesystem::path& path, DatabaseFormat format) {
+    std::filesystem::remove(path);
+    Database::create(path, format,
+                     {TableBuilder("V")
+                          .add_column(ColumnBuilder("Id", DataType::int32).with_auto_number())
+                          .add_column("N", DataType::text)});
+    {
+        auto database = Database::open(path, DatabaseOpenMode::read_write);
+        auto table = find_table(database, "V");
+        auto maps = table.property_maps();
+        PropertyMapInfo block;
+        block.name = "N";
+        block.type_code = 0x01;
+        block.put("ValidationRule", std::string("<> \"\""));
+        maps.push_back(std::move(block));
+        table.save_property_maps(maps);
+    }
+    auto database = Database::open(path, DatabaseOpenMode::read_write);
+    auto table = find_table(database, "V");
+    table.add_row({std::monostate{}, std::string("ok")});
+    bool rejected = false;
+    try {
+        table.add_row({std::monostate{}, std::string("")});
+    } catch (const rea_jackcess::DatabaseError& error) {
+        rejected = error.code() == rea_jackcess::DatabaseErrorCode::constraint_violation;
+    }
+    check(rejected, "the text validation rule did not reject an empty value");
+}
+
 void test_numeric_literal_default(const std::filesystem::path& path, DatabaseFormat format) {
     std::filesystem::remove(path);
     Database::create(path, format,
@@ -142,6 +193,10 @@ int main() {
         TemporaryDirectory directory;
         test_text_concat_default(directory.file("default-concat-v2000.mdb"), DatabaseFormat::v2000);
         test_text_concat_default(directory.file("default-concat-v2003.mdb"), DatabaseFormat::v2003);
+        test_text_validation_rule(directory.file("default-rule-v2000.mdb"), DatabaseFormat::v2000);
+        test_text_validation_rule(directory.file("default-rule-v2003.mdb"), DatabaseFormat::v2003);
+        test_expression_default(directory.file("default-expr-v2000.mdb"), DatabaseFormat::v2000);
+        test_expression_default(directory.file("default-expr-v2003.mdb"), DatabaseFormat::v2003);
         test_numeric_literal_default(directory.file("default-numeric-v2000.mdb"), DatabaseFormat::v2000);
         test_numeric_literal_default(directory.file("default-numeric-v2003.mdb"), DatabaseFormat::v2003);
         std::cout << "default value tests passed\n";

@@ -59,8 +59,8 @@ Jackcess 标签 `jackcess-5.2.0`，源码提交 `6159c680933625ffa952334b5e0e6b2
 |---|---|---|---|---|---|
 | PR-01 | PropertyMap 名称匹配、类型/DDL 推导、NULL 和 flags | PropertyMapInfo::find/put/put_all / catalog | 已完成 | 通过 · C catalog（上述操作） | W03 |
 | PR-02 | 两版库/表属性读写和未知记录保留 | Database/Table::property_maps、save_property_maps / api、catalog | 已完成（属性块保存） | 通过 · C database_create、ace_write_v2019/props（写入→重开→读回、未知属性字节保留、不可复现排序拒绝且文件不变）；J 固定 5.2.0 读回 C++ 保存的 `CppNote` 与未知属性 | W03 |
-| PR-03 | 两版字面量默认值与基础校验 | Table::add_rows/update_row / write | 部分实现 | 通过 · C database_create；J「数值 BETWEEN」与「日期字面量默认值」等探针 | W03 |
-| PR-04 | 计算列和默认值的表达式求值、函数及区域行为 | 已支持字面量默认值与文本 `&` 拼接；ACE 已存值读取；函数与完整引擎待实现 | 部分实现 | 通过 · C default_value（V2000/V2003 拼接与数值默认值）；函数求值属 W11 | W11 |
+| PR-03 | 两版字面量默认值与基础校验 | Table::add_rows/update_row、表达式求值 / write | 部分实现 | 通过 · C database_create、default_value（数值/文本/表达式默认值、BETWEEN/比较/文本校验）；文本/`LIKE`/`IN` 由表达式求值器覆盖 | W03 |
+| PR-04 | 计算列和默认值的表达式求值、函数及区域行为 | `src/expression` 求值器（运算符/括号/`&`/NULL 传播/IIf、Nz、IsNull、UCase、LCase、Len、Trim、Now、Date）；默认值与校验规则接入 | 部分实现 | 通过 · C expression（运算符优先级、NULL、函数、错误）、default_value（`IIf(...)+5`、`UCase()&Len()`、文本 `<> ""` 校验）；ACE 已存值读取；完整 Jackcess 函数库与区域行为待补 | W11 |
 | RL-01 | V2000 读取关系，写入时拒绝孤儿行 | Database::relationships、Table / api、write | 已完成 | 通过 · C foreign_key_v2000；J「已有外键的写入检查」 | W02 |
 | RL-02 | 同 RL-01，V2003 | 同 RL-01 | 已完成 | 通过 · C foreign_key_v2003；J「已有外键的写入检查」 | W02 |
 | RL-03 | RelationshipBuilder 创建关系及支持键的级联，两版 | Database::create_relationship / api、write | 部分实现 | 通过 · C relationship_create、foreign_key_v2000/v2003；J「外键级联执行」「关系创建」 | W02 |

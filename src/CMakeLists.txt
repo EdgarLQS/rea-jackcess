@@ -205,6 +205,11 @@ rea_jackcess_add_package(io
     io/csv.cpp
 )
 
+rea_jackcess_add_package(expression
+    expression/expression.cpp
+    expression/expression.hpp
+)
+
 rea_jackcess_add_package(write
     write/jet4_database_creator.cpp
     write/jet4_database_creator.hpp

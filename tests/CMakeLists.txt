@@ -184,6 +184,12 @@ foreach(create_table_format v2000 v2003)
         COMMAND rea_jackcess_create_table_tests ${create_table_format})
 endforeach()
 
+# Expression evaluator (operator precedence, NULL propagation, builtin functions).
+add_executable(rea_jackcess_expression_tests expression_test.cpp)
+target_link_libraries(rea_jackcess_expression_tests PRIVATE rea_jackcess::core)
+target_include_directories(rea_jackcess_expression_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+add_test(NAME expression COMMAND rea_jackcess_expression_tests)
+
 # Literal default values are evaluated on insert: text `&` concatenation and numeric literals.
 add_executable(rea_jackcess_default_value_tests default_value_test.cpp)
 target_link_libraries(rea_jackcess_default_value_tests PRIVATE rea_jackcess::core)
