@@ -59,6 +59,8 @@ constexpr std::uint64_t long_value_page_pointer_size = 4;
 constexpr std::uint8_t auto_number_column_flag = 0x04;
 // Table-definition header offset holding the last AutoNumber value written (Jet4 V2000/V2003).
 constexpr std::uint64_t next_auto_number_offset = 20;
+// ACE stores the shared complex-type AutoNumber counter at this table-definition header offset.
+constexpr std::uint64_t next_complex_number_offset = 28;
 
 std::uint32_t read_u24_le(const std::vector<std::uint8_t>& bytes, std::uint64_t offset) {
     return static_cast<std::uint32_t>(bytes[offset]) |
@@ -422,15 +424,16 @@ void validate_local_table(const PageFile& file,
         (!table.is_user_table && !allow_catalog_table && !allow_flat_table)) {
         unsupported_table_write(file, table.name, "Rows can only be modified in local user tables");
     }
-    // Calculated, extended-date and big-binary columns are always rejected for row writes.
-    // Complex (0x12) columns are allowed only on the add_complex_value path, which updates the flat
-    // table and the parent foreign key together.
+    // Calculated, extended-date and big-binary columns are always rejected for row writes (their
+    // stored results need expression evaluation this library does not perform). Complex (0x12)
+    // columns are writable as a raw int32 foreign key or NULL; adding items to the flat table still
+    // goes through add_complex_value/add_attachment/add_version.
+    (void)allow_complex;
     for (const auto& column : definition.columns) {
-        if (column.calculated || column.type == 0x11 || column.type == 0x14 ||
-            (column.type == 0x12 && !allow_complex)) {
+        if (column.calculated || column.type == 0x11 || column.type == 0x14) {
             unsupported_table_write(file,
                                     table.name,
-                                    "Tables with calculated, complex, extended-date, or big-binary columns are not writable");
+                                    "Tables with calculated, extended-date, or big-binary columns are not writable");
         }
     }
     if (file.format().version == EngineVersion::jet4) {
@@ -3244,9 +3247,18 @@ std::vector<RowId> append_rows_impl(Jet4WriteContext& context,
                         [](const auto& column) { return column.default_expression.has_value(); });
         const bool has_validators = !allow_catalog_table && has_column_validators(context, table_index);
         std::vector<std::size_t> auto_number_columns;
+        std::vector<std::size_t> complex_columns;
         if (!allow_catalog_table) {
             for (std::size_t index = 0; index < definition.columns.size(); ++index) {
-                if ((definition.columns[index].flags & auto_number_column_flag) != 0) {
+                const auto& column = definition.columns[index];
+                if ((column.flags & auto_number_column_flag) == 0) {
+                    continue;
+                }
+                // ACE complex columns use the shared complex-type counter (table header offset 28),
+                // not the LONG AutoNumber counter, and can coexist with a LONG AutoNumber column.
+                if (column.type == 0x12 && file.format().version != EngineVersion::jet4) {
+                    complex_columns.push_back(index);
+                } else {
                     auto_number_columns.push_back(index);
                 }
             }
@@ -3255,13 +3267,17 @@ std::vector<RowId> append_rows_impl(Jet4WriteContext& context,
             context.allow_auto_number_insert != nullptr &&
             table_index < context.allow_auto_number_insert->size() &&
             (*context.allow_auto_number_insert)[table_index];
+        const auto definition_header = file.read_page(table.definition_page_number);
         std::int32_t next_auto_number = 0;
         if (!auto_number_columns.empty()) {
-            next_auto_number = static_cast<std::int32_t>(
-                read_u32(file.read_page(table.definition_page_number), next_auto_number_offset));
+            next_auto_number = static_cast<std::int32_t>(read_u32(definition_header, next_auto_number_offset));
+        }
+        std::int32_t next_complex_number = 0;
+        if (!complex_columns.empty()) {
+            next_complex_number = static_cast<std::int32_t>(read_u32(definition_header, next_complex_number_offset));
         }
         std::optional<std::vector<std::vector<Value>>> resolved_rows;
-        if (has_defaults || has_validators || !auto_number_columns.empty()) {
+        if (has_defaults || has_validators || !auto_number_columns.empty() || !complex_columns.empty()) {
             resolved_rows = input_rows;
             for (auto& row : *resolved_rows) {
                 if (row.size() > definition.columns.size()) {
@@ -3290,6 +3306,22 @@ std::vector<RowId> append_rows_impl(Jet4WriteContext& context,
                         }
                         ++next_auto_number;
                         row[auto_column] = next_auto_number;
+                    }
+                }
+                for (const std::size_t complex_column : complex_columns) {
+                    const auto& cell = row[complex_column];
+                    if (honor_explicit_auto_numbers && std::holds_alternative<std::int32_t>(cell)) {
+                        const auto explicit_value = std::get<std::int32_t>(cell);
+                        if (explicit_value > next_complex_number) {
+                            next_complex_number = explicit_value;
+                        }
+                        row[complex_column] = explicit_value;
+                    } else {
+                        if (next_complex_number == std::numeric_limits<std::int32_t>::max()) {
+                            unsupported_table_write(file, table.name, "Complex-type AutoNumber counter is exhausted");
+                        }
+                        ++next_complex_number;
+                        row[complex_column] = next_complex_number;
                     }
                 }
                 if (has_validators) {
@@ -3508,6 +3540,11 @@ std::vector<RowId> append_rows_impl(Jet4WriteContext& context,
             write_u32(updated_definition_page,
                       next_auto_number_offset,
                       static_cast<std::uint32_t>(next_auto_number));
+        }
+        if (!complex_columns.empty()) {
+            write_u32(updated_definition_page,
+                      next_complex_number_offset,
+                      static_cast<std::uint32_t>(next_complex_number));
         }
         for (std::size_t physical_index = 0;
              physical_index < definition.physical_indexes.size();

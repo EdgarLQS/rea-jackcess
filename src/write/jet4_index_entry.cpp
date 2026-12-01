@@ -39,6 +39,7 @@ constexpr std::uint8_t boolean_type = 0x01;
 constexpr std::uint8_t byte_type = 0x02;
 constexpr std::uint8_t short_type = 0x03;
 constexpr std::uint8_t long_type = 0x04;
+constexpr std::uint8_t complex_type = 0x12;
 constexpr std::uint8_t money_type = 0x05;
 constexpr std::uint8_t float_type = 0x06;
 constexpr std::uint8_t double_type = 0x07;
@@ -1192,6 +1193,7 @@ bool jet4_index_key_type_supported(std::uint8_t type_code) noexcept {
         case double_type:
         case jet4_binary_type_code:
         case guid_type:
+        case complex_type:  // ACE complex columns index their int32 foreign key.
             return true;
         default:
             return false;
@@ -1231,10 +1233,11 @@ std::vector<std::uint8_t> encode_jet4_index_key(std::uint8_t type_code, const Va
             return encode_integer_key({static_cast<std::uint8_t>((raw >> 8) & 0xff),
                                        static_cast<std::uint8_t>(raw & 0xff)});
         }
-        case long_type: {
+        case long_type:
+        case complex_type: {
             const auto* long_value = std::get_if<std::int32_t>(&value);
             if (long_value == nullptr) {
-                throw std::invalid_argument("LONG index key requires an int32 value");
+                throw std::invalid_argument("LONG/complex index key requires an int32 value");
             }
             const auto raw = static_cast<std::uint32_t>(*long_value);
             return encode_integer_key({static_cast<std::uint8_t>((raw >> 24) & 0xff),

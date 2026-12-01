@@ -162,6 +162,46 @@ void test_add_version(const std::filesystem::path& source) {
     check(found, "the added version did not survive reopen with its text and timestamp");
 }
 
+void test_plain_row_in_complex_table(const std::filesystem::path& source) {
+    TemporaryDirectory directory;
+    const auto path = directory.file("complex-plain-row.accdb");
+    std::filesystem::copy_file(source, path, std::filesystem::copy_options::overwrite_existing);
+    std::int32_t multi_key = 0;
+    {
+        auto database = Database::open(path, DatabaseOpenMode::read_write);
+        std::optional<Table> parent_handle;
+        for (auto table : database.tables()) {
+            if (table.name() == "Table1") {
+                parent_handle = table;
+            }
+        }
+        const auto before = parent_handle->row_count_header();
+        parent_handle->add_row({std::string("new-row"), std::monostate{}, std::monostate{},
+                                std::monostate{}, std::monostate{}, std::monostate{}});
+        check(parent_handle->row_count_header() == before + 1,
+              "a plain row could not be inserted into a table with complex columns");
+    }
+    {
+        auto database = Database::open(path);
+        std::optional<Table> parent_handle;
+        for (auto table : database.tables()) {
+            if (table.name() == "Table1") {
+                parent_handle = table;
+            }
+        }
+        std::optional<rea_jackcess::RowId> new_row;
+        auto cursor = parent_handle->rows();
+        while (const auto row = cursor.next()) {
+            if (std::get<std::string>(row->at(0)) == "new-row") {
+                new_row = row->id();
+                multi_key = std::get<std::int32_t>(row->at(4));
+            }
+        }
+        check(new_row.has_value(), "the new plain row did not survive reopen");
+        check(multi_key > 0, "the complex column did not receive a generated foreign key");
+    }
+}
+
 void test_add_multi_value(const std::filesystem::path& source) {
     TemporaryDirectory directory;
     const auto path = directory.file("complex-write.accdb");
@@ -229,6 +269,7 @@ int main(int argc, char** argv) {
         test_add_multi_value(argv[1]);
         test_add_attachment(argv[1]);
         test_add_version(argv[1]);
+        test_plain_row_in_complex_table(argv[1]);
         std::cout << "complex write tests passed\n";
         return 0;
     } catch (const std::exception& error) {
