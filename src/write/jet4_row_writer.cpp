@@ -6,6 +6,7 @@
 #include "jet4_relationship_creator.hpp"
 #include "jet4_variable_type.hpp"
 
+#include "../format/jet_format.hpp"
 #include "../util/little_endian.hpp"
 #include "../catalog/property_map.hpp"
 #include "../catalog/system_catalog.hpp"
@@ -18,13 +19,17 @@
 #include "../page/page_writer.hpp"
 #include "../value/jet4_value.hpp"
 #include "../value/text_codec.hpp"
+#include "../expression/expression.hpp"
 
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <chrono>
 #include <cmath>
+#include <ctime>
 #include <cstdint>
 #include <cstring>
+#include <cstdio>
 #include <iterator>
 #include <limits>
 #include <map>
@@ -50,6 +55,12 @@ constexpr std::uint32_t long_value_inline_flag = 0x80000000u;
 constexpr std::uint32_t long_value_other_page_flag = 0x40000000u;
 constexpr std::uint64_t jet4_v2000_max_long_value_row_size = 2032;
 constexpr std::uint64_t long_value_page_pointer_size = 4;
+// Table-definition column flag marking a LONG AutoNumber column.
+constexpr std::uint8_t auto_number_column_flag = 0x04;
+// Table-definition header offset holding the last AutoNumber value written (Jet4 V2000/V2003).
+constexpr std::uint64_t next_auto_number_offset = 20;
+// ACE stores the shared complex-type AutoNumber counter at this table-definition header offset.
+constexpr std::uint64_t next_complex_number_offset = 28;
 
 std::uint32_t read_u24_le(const std::vector<std::uint8_t>& bytes, std::uint64_t offset) {
     return static_cast<std::uint32_t>(bytes[offset]) |
@@ -108,7 +119,8 @@ void write_pages_and_refresh(Jet4WriteContext& context,
     PageWriteUndo undo(file.path(), file.page_count(), file.format().page_size);
     try {
         {
-            auto writer = PageFileWriter::open(file.path(), context.undo ? context.undo : &undo);
+            auto writer = PageFileWriter::open(file.path(), context.undo ? context.undo : &undo,
+                                               context.file.page_codec());
             if (writer.page_count() != file.page_count()) {
                 throw_table_error(DatabaseErrorCode::io_error,
                                   file,
@@ -162,11 +174,13 @@ std::uint64_t fixed_row_data_size(const PageFile& file,
                                   const ReadableTableSchema& table,
                                   const TableDefinition& definition,
                                   bool preserve_raw = false) {
+    // The header's maximum column count may exceed the number of defined columns (Access leaves it
+    // optimistic after a delete); the defined columns themselves must still be contiguous.
     if (definition.maximum_column_count == 0 ||
-        definition.maximum_column_count != definition.columns.size()) {
+        definition.maximum_column_count < definition.columns.size()) {
         unsupported_table_write(file,
                                 table.name,
-                                "Row writing requires a dense schema without deleted columns");
+                                "Row writing requires a header column count covering every column");
     }
     std::uint64_t data_size = 0;
     std::vector<const ColumnDefinition*> variable_columns(definition.variable_column_count, nullptr);
@@ -200,13 +214,56 @@ std::uint64_t fixed_row_data_size(const PageFile& file,
             }
             continue;
         }
+        // An ACE complex column stores a 4-byte fixed foreign key in the row.
+        if (column.type == 0x12) {
+            if ((column.flags & 0x01) == 0 || column.length != 4 ||
+                column.fixed_data_offset != data_size) {
+                unsupported_column_write(file, table, column,
+                                         "Complex column has an unsupported Jet4 storage layout");
+            }
+            data_size += 4;
+            continue;
+        }
+        // EXT_DATE_TIME (0x14) is a fixed 42-byte ASCII cell.
+        if (column.type == 0x14) {
+            if ((column.flags & 0x01) == 0 || column.length != 42 ||
+                column.fixed_data_offset != data_size) {
+                unsupported_column_write(file, table, column,
+                                         "Extended date-time column has an unsupported storage layout");
+            }
+            data_size += 42;
+            continue;
+        }
+        // A calculated column is stored as a variable-length cell (its wrapped result).
+        if (column.calculated && (column.flags & 0x01) == 0) {
+            if (column.variable_table_index >= variable_columns.size() ||
+                variable_columns[column.variable_table_index] != nullptr) {
+                unsupported_column_write(file, table, column, "Calculated column has an invalid variable slot");
+            }
+            variable_columns[column.variable_table_index] = &column;
+            continue;
+        }
         const auto* fixed_type = jet4_fixed_type(column.type);
         const auto* variable_type = jet4_variable_type(column.type);
         if ((fixed_type == nullptr) == (variable_type == nullptr)) {
             unsupported_column_write(file, table, column, "Row writing encountered an unsupported column type");
         }
         if (fixed_type != nullptr) {
-            if ((column.flags & 0x01) == 0 || column.length != fixed_type->byte_size) {
+            // A fixed-width type may still be stored as a variable-length column (seen in ACE flat
+            // tables); it then occupies a variable-table slot like TEXT/BINARY.
+            if ((column.flags & 0x01) == 0) {
+                if (column.length != fixed_type->byte_size ||
+                    column.variable_table_index >= variable_columns.size() ||
+                    variable_columns[column.variable_table_index] != nullptr) {
+                    unsupported_column_write(file,
+                                             table,
+                                             column,
+                                             "Fixed column has an unsupported Jet4 storage layout");
+                }
+                variable_columns[column.variable_table_index] = &column;
+                continue;
+            }
+            if (column.length != fixed_type->byte_size) {
                 unsupported_column_write(file,
                                          table,
                                          column,
@@ -237,9 +294,12 @@ std::uint64_t fixed_row_data_size(const PageFile& file,
         }
         variable_columns[column.variable_table_index] = &column;
     }
-    if (std::any_of(variable_columns.begin(), variable_columns.end(), [](const auto* column) {
-            return column == nullptr;
-        })) {
+    // Deleted variable-length columns (indicated by an optimistic header count) leave unused slots
+    // in the offset table; a dense schema with holes stays rejected as a malformed layout.
+    const bool has_deleted_columns = definition.maximum_column_count > definition.columns.size();
+    if (!has_deleted_columns &&
+        std::any_of(variable_columns.begin(), variable_columns.end(),
+                    [](const auto* column) { return column == nullptr; })) {
         unsupported_table_write(file, table.name, "Variable-column indexes are not contiguous");
     }
     return data_size;
@@ -370,6 +430,7 @@ TableDefinition read_current_table_definition(const PageFile& file,
         column.default_expression = cached_column.default_expression;
         column.validation_rule = cached_column.validation_rule;
         column.validation_text = cached_column.validation_text;
+        column.calculated_expression = cached_column.calculated_expression;
     }
     definition.table_validation_rule = cached_definition.table_validation_rule;
     definition.table_validation_text = cached_definition.table_validation_text;
@@ -379,49 +440,60 @@ TableDefinition read_current_table_definition(const PageFile& file,
 void validate_local_table(const PageFile& file,
                           const ReadableTableSchema& table,
                           const TableDefinition& definition,
-                          bool allow_catalog_table = false) {
-    if (file.format().version != EngineVersion::jet4 || file.format().page_size != 4096) {
-        unsupported_table_write(file, table.name, "Row modification requires a Jet4 4 KB page database");
+                          bool allow_catalog_table = false,
+                          bool allow_flat_table = false,
+                          bool allow_complex = false) {
+    if (!has_jet4_page_layout(file.format().version) || file.format().page_size != 4096) {
+        unsupported_table_write(file, table.name, "Row modification requires a Jet4/ACE 4 KB page database");
     }
-    if (table.is_linked || (!table.is_user_table && !allow_catalog_table)) {
+    if (table.is_linked ||
+        (!table.is_user_table && !allow_catalog_table && !allow_flat_table)) {
         unsupported_table_write(file, table.name, "Rows can only be modified in local user tables");
     }
-    const TableDefinition system_definition = read_table_definition(file, 2);
-    const auto objects = read_system_catalog_objects(file, system_definition, std::string_view{"MSysDb"});
-    const auto database_properties = std::find_if(objects.begin(), objects.end(), [](const auto& object) {
-        return object.type && *object.type == 2 && object.name && *object.name == "MSysDb";
-    });
-    if (database_properties == objects.end()) {
-        unsupported_table_write(file,
-                                table.name,
-                                "Row modification requires a database identified as Jet4 V2000");
-    }
-    if (database_properties->property_error) {
-        DatabaseErrorContext context;
-        context.table_name = table.name;
-        context.row_number = database_properties->row_number;
-        throw DatabaseError(DatabaseErrorCode::corrupted_file,
-                            *database_properties->property_error,
-                            file.path(),
-                            database_properties->property_error_page,
-                            std::move(context));
-    }
-    const auto access_version = database_properties->property_bytes
-                                    ? read_text_property(file,
-                                                         "MSysDb",
-                                                         database_properties->page_number,
-                                                         database_properties->row_number,
-                                                         *database_properties->property_bytes,
-                                                         "AccessVersion")
-                                    : std::nullopt;
-    // V2000 templates carry AccessVersion 08.50 and V2003 templates 09.50. Files written by
-    // third-party Jet4 drivers (ArcGIS, for example) may carry no AccessVersion property at all;
-    // they still use the Jet4 layout already validated above, so only a known-but-foreign marker
-    // is rejected.
-    if (access_version && *access_version != "08.50" && *access_version != "09.50") {
-        unsupported_table_write(file,
-                                table.name,
-                                "Row modification currently supports Jet4 V2000/V2003 markers and Jet4 files without an AccessVersion property");
+    // Calculated columns are rejected for row writes (their stored results need expression
+    // evaluation this library does not perform). Complex (0x12) columns are writable as a raw int32
+    // foreign key or NULL; BIG_BINARY (0x11) as variable binary; EXT_DATE_TIME (0x14) as dates.
+    (void)allow_complex;
+    // Calculated columns are evaluated from their Expression (when present); columns whose
+    // expression could not be read are left NULL rather than rejected.
+    if (file.format().version == EngineVersion::jet4) {
+        const TableDefinition system_definition = read_table_definition(file, 2);
+        const auto objects = read_system_catalog_objects(file, system_definition, std::string_view{"MSysDb"});
+        const auto database_properties = std::find_if(objects.begin(), objects.end(), [](const auto& object) {
+            return object.type && *object.type == 2 && object.name && *object.name == "MSysDb";
+        });
+        if (database_properties == objects.end()) {
+            unsupported_table_write(file,
+                                    table.name,
+                                    "Row modification requires a database identified as Jet4 V2000");
+        }
+        if (database_properties->property_error) {
+            DatabaseErrorContext context;
+            context.table_name = table.name;
+            context.row_number = database_properties->row_number;
+            throw DatabaseError(DatabaseErrorCode::corrupted_file,
+                                *database_properties->property_error,
+                                file.path(),
+                                database_properties->property_error_page,
+                                std::move(context));
+        }
+        const auto access_version = database_properties->property_bytes
+                                        ? read_text_property(file,
+                                                             "MSysDb",
+                                                             database_properties->page_number,
+                                                             database_properties->row_number,
+                                                             *database_properties->property_bytes,
+                                                             "AccessVersion")
+                                        : std::nullopt;
+        // V2000 templates carry AccessVersion 08.50 and V2003 templates 09.50. Files written by
+        // third-party Jet4 drivers (ArcGIS, for example) may carry no AccessVersion property at
+        // all; they still use the Jet4 layout already validated above, so only a known-but-foreign
+        // marker is rejected.
+        if (access_version && *access_version != "08.50" && *access_version != "09.50") {
+            unsupported_table_write(file,
+                                    table.name,
+                                    "Row modification currently supports Jet4 V2000/V2003 markers and Jet4 files without an AccessVersion property");
+        }
     }
     for (const auto& physical : definition.physical_indexes) {
         if (physical.columns.empty() || physical.root_page_number == 0) {
@@ -510,8 +582,69 @@ EncodedRow encode_row(const PageFile& file,
             }
             continue;
         }
+        // ACE complex columns store a 4-byte foreign key in the fixed data area. When a caller
+        // writes an int32 key the cell holds that little-endian key; NULL clears the mask bit.
+        if (column.type == 0x12 && (column.flags & 1) != 0) {
+            const auto& value = values[index];
+            if (std::holds_alternative<std::monostate>(value)) {
+                continue;
+            }
+            const auto* key = std::get_if<std::int32_t>(&value);
+            if (key == nullptr || column.length != 4 ||
+                column.fixed_data_offset + 4 > fixed_data_size) {
+                invalid_column_value(file, table, column,
+                                     "Complex column value must be a 4-byte int32 foreign key");
+            }
+            const auto bits = static_cast<std::uint32_t>(*key);
+            std::uint64_t at = 2 + column.fixed_data_offset;
+            row[at++] = static_cast<std::uint8_t>(bits & 0xff);
+            row[at++] = static_cast<std::uint8_t>((bits >> 8) & 0xff);
+            row[at++] = static_cast<std::uint8_t>((bits >> 16) & 0xff);
+            row[at++] = static_cast<std::uint8_t>((bits >> 24) & 0xff);
+            null_mask[column.column_number / 8] |= static_cast<std::uint8_t>(1u << (column.column_number % 8));
+            continue;
+        }
+        // EXT_DATE_TIME (0x14): a fixed 42-byte ASCII cell.
+        if (column.type == 0x14 && (column.flags & 1) != 0) {
+            const auto& value = values[index];
+            if (std::holds_alternative<std::monostate>(value)) {
+                continue;
+            }
+            const auto* date = std::get_if<DateTimeValue>(&value);
+            if (date == nullptr) {
+                invalid_column_value(file, table, column,
+                                     "EXT_DATE_TIME column value must be a DateTimeValue");
+            }
+            std::vector<std::uint8_t> encoded;
+            try {
+                encoded = encode_extended_date_time(date->iso8601);
+            } catch (const std::invalid_argument& error) {
+                invalid_column_value(file, table, column, error.what());
+            }
+            if (encoded.size() != column.length || column.fixed_data_offset + column.length > fixed_data_size) {
+                invalid_column_value(file, table, column, "EXT_DATE_TIME column length mismatch");
+            }
+            std::copy(encoded.begin(), encoded.end(), row.begin() + 2 + column.fixed_data_offset);
+            null_mask[column.column_number / 8] |= static_cast<std::uint8_t>(1u << (column.column_number % 8));
+            continue;
+        }
+        // A calculated column stores its pre-encoded cell as a BlobValue in the variable slot.
+        if (column.calculated && (column.flags & 0x01) == 0) {
+            const auto& value = values[index];
+            if (std::holds_alternative<std::monostate>(value)) {
+                continue;
+            }
+            const auto* blob = std::get_if<BlobValue>(&value);
+            if (blob == nullptr || column.variable_table_index >= variable_values.size()) {
+                invalid_column_value(file, table, column, "Calculated column value is not pre-encoded");
+            }
+            variable_columns[column.variable_table_index] = &column;
+            variable_values[column.variable_table_index] = blob->bytes;
+            null_mask[column.column_number / 8] |= static_cast<std::uint8_t>(1u << (column.column_number % 8));
+            continue;
+        }
         const auto* variable_type = jet4_variable_type(column.type);
-        if (variable_type != nullptr) {
+        if (variable_type != nullptr || (jet4_fixed_type(column.type) != nullptr && (column.flags & 0x01) == 0)) {
             variable_columns[column.variable_table_index] = &column;
         }
         const auto& value = values[index];
@@ -556,6 +689,62 @@ EncodedRow encode_row(const PageFile& file,
             continue;
         }
         const auto* fixed_type = jet4_fixed_type(column.type);
+        if (fixed_type != nullptr && (column.flags & 0x01) == 0) {
+            // Fixed-width type stored as a variable-length column (ACE flat-table keys): encode the
+            // value into a byte vector in the column's variable-table slot.
+            if (column.variable_table_index >= variable_values.size()) {
+                invalid_column_value(file, table, column, "Variable column index is out of range");
+            }
+            std::vector<std::uint8_t> bytes(column.length, 0);
+            bool encoded = false;
+            switch (column.type) {
+                case jet4_byte_type_code:
+                    if (const auto* v = std::get_if<std::int8_t>(&value)) { bytes[0] = static_cast<std::uint8_t>(*v); encoded = true; }
+                    break;
+                case jet4_short_type_code:
+                    if (const auto* v = std::get_if<std::int16_t>(&value)) { write_u16(bytes, 0, static_cast<std::uint16_t>(*v)); encoded = true; }
+                    break;
+                case jet4_long_type_code:
+                    if (const auto* v = std::get_if<std::int32_t>(&value)) { write_u32(bytes, 0, static_cast<std::uint32_t>(*v)); encoded = true; }
+                    break;
+                case jet4_big_int_type_code:
+                    if (const auto* v = std::get_if<std::int64_t>(&value)) { write_u64(bytes, 0, static_cast<std::uint64_t>(*v)); encoded = true; }
+                    break;
+                case jet4_money_type_code:
+                    if (const auto* v = std::get_if<DecimalValue>(&value)) {
+                        write_u64(bytes, 0, static_cast<std::uint64_t>(encode_money(file, table, column, v->text)));
+                        encoded = true;
+                    }
+                    break;
+                case jet4_float_type_code:
+                    if (const auto* v = std::get_if<float>(&value)) { std::uint32_t bits = 0; std::memcpy(&bits, v, sizeof(bits)); write_u32(bytes, 0, bits); encoded = true; }
+                    break;
+                case jet4_double_type_code:
+                    if (const auto* v = std::get_if<double>(&value)) { std::uint64_t bits = 0; std::memcpy(&bits, v, sizeof(bits)); write_u64(bytes, 0, bits); encoded = true; }
+                    break;
+                case jet4_date_type_code:
+                    if (const auto* v = std::get_if<DateTimeValue>(&value)) {
+                        const double serial = encode_date_serial(file, table, column, v->iso8601);
+                        std::uint64_t bits = 0; std::memcpy(&bits, &serial, sizeof(bits)); write_u64(bytes, 0, bits); encoded = true;
+                    }
+                    break;
+                case jet4_guid_type_code:
+                    if (const auto* v = std::get_if<GuidValue>(&value)) {
+                        const auto guid = encode_guid(file, table, column, v->text);
+                        std::copy(guid.begin(), guid.end(), bytes.begin());
+                        encoded = true;
+                    }
+                    break;
+                default:
+                    break;
+            }
+            if (!encoded) {
+                invalid_column_value(file, table, column, "Row value does not match its fixed column type");
+            }
+            variable_values[column.variable_table_index] = std::move(bytes);
+            null_mask[column.column_number / 8] |= static_cast<std::uint8_t>(1u << (column.column_number % 8));
+            continue;
+        }
         if (fixed_type != nullptr) {
             const std::uint64_t value_offset = 2 + column.fixed_data_offset;
             if (column.fixed_data_offset > fixed_data_size ||
@@ -584,6 +773,12 @@ EncodedRow encode_row(const PageFile& file,
                 case jet4_long_type_code:
                     if (const auto* long_value = std::get_if<std::int32_t>(&value)) {
                         write_u32(row, value_offset, static_cast<std::uint32_t>(*long_value));
+                        value_encoded = true;
+                    }
+                    break;
+                case jet4_big_int_type_code:
+                    if (const auto* big_value = std::get_if<std::int64_t>(&value)) {
+                        write_u64(row, value_offset, static_cast<std::uint64_t>(*big_value));
                         value_encoded = true;
                     }
                     break;
@@ -658,7 +853,8 @@ EncodedRow encode_row(const PageFile& file,
                     invalid_column_value(file, table, column, "TEXT value exceeds the column's byte limit");
                 }
                 variable_values[column.variable_table_index] = std::move(encoded);
-            } else if (variable_type->public_type == DataType::binary) {
+            } else if (variable_type->public_type == DataType::binary ||
+                       variable_type->public_type == DataType::big_binary) {
                 const auto* binary_value = std::get_if<BlobValue>(&value);
                 if (binary_value == nullptr) {
                     invalid_column_value(file, table, column, "Row value does not match its BINARY column type");
@@ -667,6 +863,19 @@ EncodedRow encode_row(const PageFile& file,
                     invalid_column_value(file, table, column, "BINARY value exceeds the column's byte limit");
                 }
                 variable_values[column.variable_table_index] = binary_value->bytes;
+            } else if (variable_type->public_type == DataType::numeric) {
+                const auto* decimal_value = std::get_if<DecimalValue>(&value);
+                if (decimal_value == nullptr) {
+                    invalid_column_value(file, table, column, "Row value does not match its NUMERIC column type");
+                }
+                std::array<std::uint8_t, 17> encoded;
+                try {
+                    encoded = jet4_numeric_bytes(decimal_value->text, column.precision, column.scale);
+                } catch (const std::invalid_argument& error) {
+                    invalid_column_value(file, table, column, error.what());
+                }
+                variable_values[column.variable_table_index] =
+                    std::vector<std::uint8_t>(encoded.begin(), encoded.end());
             } else if (variable_type->public_type == DataType::memo ||
                        variable_type->public_type == DataType::ole) {
                 std::vector<std::uint8_t> long_value;
@@ -710,11 +919,12 @@ EncodedRow encode_row(const PageFile& file,
         variable_offsets.resize(variable_columns.size());
         for (std::size_t index = 0; index < variable_columns.size(); ++index) {
             if (variable_columns[index] == nullptr) {
-                throw_table_error(DatabaseErrorCode::corrupted_file,
-                                  file,
-                                  table.name,
-                                  "Variable-column indexes are not contiguous",
-                                  table.definition_page_number);
+                // A deleted variable column: record the current offset so it spans no bytes.
+                variable_offsets[index] = static_cast<std::uint16_t>(row.size());
+                if (row.size() > std::numeric_limits<std::uint16_t>::max()) {
+                    unsupported_table_write(file, table.name, "Encoded row exceeds Jet4 variable-column offset limits");
+                }
+                continue;
             }
             if (row.size() > std::numeric_limits<std::uint16_t>::max()) {
                 unsupported_table_write(file, table.name, "Encoded row exceeds Jet4 variable-column offset limits");
@@ -1368,6 +1578,54 @@ std::vector<std::uint8_t>& mutable_page(std::map<std::uint64_t, std::vector<std:
     return pages.emplace(page_number, file.read_page(page_number)).first->second;
 }
 
+// Appends `count` empty usage-map rows (69 bytes each, inline map with no owned pages) to the
+// table's selector usage-map page, growing the row directory and shrinking the free-space header.
+// On success returns true and fills `row_numbers` with the zero-based new row numbers; returns
+// false when the page has no room.
+bool append_empty_usage_map_rows(const PageFile& file,
+                                 const std::string& table_name,
+                                 std::map<std::uint64_t, std::vector<std::uint8_t>>& staged_pages,
+                                 std::uint64_t page_number,
+                                 std::uint8_t count,
+                                 std::vector<std::uint8_t>& row_numbers) {
+    constexpr std::uint64_t usage_map_row_size = 69;
+    constexpr std::uint64_t row_directory_offset = 14;
+    auto& page = mutable_page(staged_pages, file, page_number);
+    if (page.size() != file.format().page_size ||
+        page[0] != static_cast<std::uint8_t>(PageType::data)) {
+        throw_table_error(DatabaseErrorCode::corrupted_file, file, table_name,
+                          "Usage-map selector page is not a data page", page_number);
+    }
+    const std::uint16_t row_count = read_u16(page, 12);
+    const std::uint64_t new_count = static_cast<std::uint64_t>(row_count) + count;
+    const std::uint16_t last_row_start =
+        row_count == 0 ? static_cast<std::uint16_t>(page.size())
+                       : static_cast<std::uint16_t>(read_u16(page, row_directory_offset +
+                                                                     static_cast<std::uint64_t>(row_count - 1) * 2) &
+                                                    0x1fff);
+    const std::uint64_t directory_end = row_directory_offset + (new_count + 1) * 2;
+    if (new_count > 255 || last_row_start < count * usage_map_row_size ||
+        last_row_start - count * usage_map_row_size < directory_end) {
+        return false;
+    }
+    for (std::uint8_t i = 0; i < count; ++i) {
+        const auto row_number = static_cast<std::uint16_t>(row_count + i);
+        const auto start = static_cast<std::uint16_t>(last_row_start - (i + 1) * usage_map_row_size);
+        write_u16(page, row_directory_offset + static_cast<std::uint64_t>(row_number) * 2, start);
+        std::fill(page.begin() + static_cast<std::ptrdiff_t>(start),
+                  page.begin() + static_cast<std::ptrdiff_t>(start + usage_map_row_size), 0);
+    }
+    write_u16(page, 12, static_cast<std::uint16_t>(new_count));
+    const auto old_free = read_u16(page, 2);
+    const auto consumed = static_cast<std::uint64_t>(count) * (usage_map_row_size + 2);
+    write_u16(page, 2, static_cast<std::uint16_t>(old_free >= consumed ? old_free - consumed : 0));
+    row_numbers.clear();
+    for (std::uint8_t i = 0; i < count; ++i) {
+        row_numbers.push_back(static_cast<std::uint8_t>(row_count + i));
+    }
+    return true;
+}
+
 void update_usage_map_row(const PageFile& file,
                           const std::string& table_name,
                           std::map<std::uint64_t, std::vector<std::uint8_t>>& staged_pages,
@@ -1785,8 +2043,8 @@ void maintain_index_key_change(const PageFile& file,
         }
         updates.count_deltas[physical_index] += applied.distinct_key_delta;
         if (!applied.freed_pages.empty()) {
-            // The merged-away leaf leaves the index owned-page map and becomes free again in the
-            // global map, so later allocations (by us or by Access) can reuse it.
+            // Pages removed by leaf/node merging or root collapse leave the index owned-page map
+            // and become free again globally, so later allocations can reuse them.
             const std::set<std::uint64_t> freed(applied.freed_pages.begin(),
                                                 applied.freed_pages.end());
             update_usage_map_row(file,
@@ -2201,6 +2459,135 @@ std::optional<std::string> date_only_default_to_iso8601(std::string_view express
     return std::string(year_text) + "-" + padded_month + "-" + padded_day + "T00:00";
 }
 
+// Current local time as the ISO-8601 text Now()/Date() produce ("YYYY-MM-DDTHH:MM").
+std::string current_iso8601() {
+    const auto now = std::chrono::system_clock::now();
+    const auto seconds = std::chrono::duration_cast<std::chrono::seconds>(now.time_since_epoch()).count();
+    const std::time_t local = static_cast<std::time_t>(seconds);
+    std::tm broken{};
+    localtime_r(&local, &broken);
+    char buffer[32];
+    std::strftime(buffer, sizeof(buffer), "%Y-%m-%dT%H:%M", &broken);
+    return std::string(buffer);
+}
+
+// Converts an evaluated expression value to the storage type of a default-valued column.
+bool expression_truthy(const Value& v) {
+    if (auto* b = std::get_if<bool>(&v)) return *b;
+    if (std::holds_alternative<std::monostate>(v)) return false;
+    return true;
+}
+double expression_number(const Value& v) {
+    if (auto* i = std::get_if<std::int8_t>(&v)) return *i;
+    if (auto* i = std::get_if<std::int16_t>(&v)) return *i;
+    if (auto* i = std::get_if<std::int32_t>(&v)) return *i;
+    if (auto* i = std::get_if<std::int64_t>(&v)) return static_cast<double>(*i);
+    if (auto* f = std::get_if<float>(&v)) return *f;
+    if (auto* d = std::get_if<double>(&v)) return *d;
+    if (auto* d = std::get_if<DecimalValue>(&v)) return std::stod(d->text);
+    if (auto* s = std::get_if<std::string>(&v)) return std::stod(*s);
+    throw std::invalid_argument("Expression: default value is not numeric");
+}
+std::string expression_number_text(const Value& v) {
+    if (auto* d = std::get_if<DecimalValue>(&v)) return d->text;
+    const double number = expression_number(v);
+    if (number == std::floor(number) && std::abs(number) < 1e15) {
+        return std::to_string(static_cast<std::int64_t>(number)) + ".0000";
+    }
+    char buffer[64];
+    std::snprintf(buffer, sizeof(buffer), "%.4f", number);
+    return std::string(buffer);
+}
+Value expression_to_text_column(const PageFile& file, const ReadableTableSchema& table,
+                                const ColumnDefinition& column, const Value& v) {
+    std::string text;
+    if (auto* s = std::get_if<std::string>(&v)) text = *s;
+    else if (auto* m = std::get_if<MemoValue>(&v)) text = m->text;
+    else if (auto* b = std::get_if<bool>(&v)) text = *b ? "True" : "False";
+    else if (std::holds_alternative<std::monostate>(v)) return {};
+    else if (auto* d = std::get_if<DecimalValue>(&v)) text = d->text;
+    else if (std::holds_alternative<std::int8_t>(v) || std::holds_alternative<std::int16_t>(v) ||
+             std::holds_alternative<std::int32_t>(v) || std::holds_alternative<std::int64_t>(v) ||
+             std::holds_alternative<float>(v) || std::holds_alternative<double>(v)) {
+        const double number = expression_number(v);
+        text = (number == std::floor(number) && std::abs(number) < 1e15)
+                   ? std::to_string(static_cast<std::int64_t>(number))
+                   : std::to_string(number);
+    } else {
+        unsupported_column_write(file, table, column, "Expression: default value is not text-compatible");
+    }
+    if (column.type == 0x0c) return MemoValue{std::move(text), {}};
+    return text;
+}
+
+// Encodes a scalar result value as the raw stored bytes for a Jet type code (little-endian). This
+// covers the fixed numeric/boolean/GUID results a calculated column commonly produces.
+std::vector<std::uint8_t> encode_scalar_storage(std::uint8_t type_code, const Value& value) {
+    std::vector<std::uint8_t> out;
+    const auto put = [&](std::uint64_t v, std::size_t n) {
+        out.resize(n);
+        for (std::size_t i = 0; i < n; ++i) out[i] = static_cast<std::uint8_t>((v >> (8 * i)) & 0xff);
+    };
+    if (type_code == 0x01) {  // stored in the null mask by the reader; emit nothing
+        return {};
+    }
+    switch (type_code) {
+        case 0x02: if (auto* v = std::get_if<std::int8_t>(&value)) { put(static_cast<std::uint8_t>(*v), 1); return out; } break;
+        case 0x03: if (auto* v = std::get_if<std::int16_t>(&value)) { put(static_cast<std::uint16_t>(*v), 2); return out; } break;
+        case 0x04: if (auto* v = std::get_if<std::int32_t>(&value)) { put(static_cast<std::uint32_t>(*v), 4); return out; } break;
+        case 0x06: if (auto* v = std::get_if<float>(&value)) { std::uint32_t b; std::memcpy(&b, v, 4); put(b, 4); return out; } break;
+        case 0x07: if (auto* v = std::get_if<double>(&value)) { std::uint64_t b; std::memcpy(&b, v, 8); put(b, 8); return out; } break;
+        default: break;
+    }
+    throw std::invalid_argument("Calculated column result type is not supported for storage");
+}
+
+// Evaluates a calculated column's expression against the row and encodes the stored cell, matching
+// the layout the reader decodes with unwrap_calculated_value: 16 zero bytes, the payload length
+// (u32) at offset 16, 4 zero bytes, then the result payload for the calculated result type.
+std::vector<std::uint8_t> encode_calculated_cell(const PageFile& file,
+                                                 const ReadableTableSchema& table,
+                                                 const ColumnDefinition& column,
+                                                 const std::vector<Value>& row) {
+    const auto same_name = [](std::string_view a, std::string_view b) {
+        return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](char x, char y) {
+            return std::tolower(static_cast<unsigned char>(x)) == std::tolower(static_cast<unsigned char>(y));
+        });
+    };
+    const auto resolve = [&](std::string_view name) -> Value {
+        for (std::size_t c = 0; c < table.definition.columns.size() && c < row.size(); ++c) {
+            if (same_name(table.definition.columns[c].name, name)) {
+                return row[c];
+            }
+        }
+        return std::monostate{};
+    };
+    const Value result = evaluate_expression(*column.calculated_expression, resolve, current_iso8601());
+    const std::uint8_t result_type = column.calculated_result_type.value_or(column.type);
+    std::vector<std::uint8_t> payload;
+    if (auto* text = std::get_if<std::string>(&result)) {
+        payload = encode_utf8_text(file, table, column, *text, text->size(), "Calculated text value");
+    } else if (auto* memo = std::get_if<MemoValue>(&result)) {
+        payload = encode_memo_text(file, table, column, memo->text);
+    } else if (auto* date = std::get_if<DateTimeValue>(&result)) {
+        if (result_type == 0x14) {
+            payload = encode_extended_date_time(date->iso8601);
+        } else {
+            const double serial = encode_date_serial(file, table, column, date->iso8601);
+            payload.resize(8);
+            std::memcpy(payload.data(), &serial, 8);
+        }
+    } else if (std::holds_alternative<std::monostate>(result)) {
+        payload.clear();
+    } else {
+        payload = encode_scalar_storage(result_type, result);
+    }
+    std::vector<std::uint8_t> cell(20, 0);
+    write_u32(cell, 16, static_cast<std::uint32_t>(payload.size()));
+    cell.insert(cell.end(), payload.begin(), payload.end());
+    return cell;
+}
+
 Value evaluate_column_default(const PageFile& file, const ReadableTableSchema& table,
                               const ColumnDefinition& column) {
     auto expression = trim_expression(*column.default_expression);
@@ -2225,7 +2612,7 @@ Value evaluate_column_default(const PageFile& file, const ReadableTableSchema& t
     }
     if ((column.type == 0x0a || column.type == 0x0c) && expression.size() >= 2 &&
         (expression.front() == '"' || expression.front() == char{39}) &&
-        expression.back() == expression.front()) {
+        expression.back() == expression.front() && expression.find('&') == std::string_view::npos) {
         std::string text;
         for (std::size_t i = 1; i + 1 < expression.size(); ++i) {
             if (expression[i] == expression.front()) {
@@ -2300,6 +2687,32 @@ Value evaluate_column_default(const PageFile& file, const ReadableTableSchema& t
                 return static_cast<std::int8_t>(static_cast<std::uint8_t>(number));
             }
         }
+    }
+    // Fall back to the general expression evaluator (operators, functions, concatenation) and
+    // coerce the result to the column's storage type.
+    Value evaluated;
+    try {
+        evaluated = evaluate_expression(*column.default_expression, {}, current_iso8601());
+    } catch (const std::invalid_argument& error) {
+        unsupported_column_write(file, table, column, error.what());
+    }
+    if (std::holds_alternative<std::monostate>(evaluated)) {
+        return {};
+    }
+    switch (column.type) {
+        case 0x0a:  // TEXT
+        case 0x0c:  // MEMO
+            return expression_to_text_column(file, table, column, evaluated);
+        case 0x01:  // BOOLEAN
+            return expression_truthy(evaluated);
+        case 0x02: return static_cast<std::int8_t>(expression_number(evaluated));
+        case 0x03: return static_cast<std::int16_t>(expression_number(evaluated));
+        case 0x04: return static_cast<std::int32_t>(expression_number(evaluated));
+        case 0x05: return DecimalValue{expression_number_text(evaluated)};
+        case 0x06: return static_cast<float>(expression_number(evaluated));
+        case 0x07: return expression_number(evaluated);
+        default:
+            break;
     }
     unsupported_column_write(file, table, column, "Unsupported default expression");
 }
@@ -2811,49 +3224,81 @@ void validate_column_rules(const PageFile& file, const ReadableTableSchema& tabl
             });
             if (comparison == std::end(operators) ||
                 (!integer_column && !floating_column && !money_column)) {
-                unsupported_column_write(file, table, column, "Unsupported column validation rule");
-            }
-            auto literal = rule.substr(comparison->size());
-            const auto compare = [&](auto value, auto limit) {
-                if (*comparison == "<=") return value <= limit;
-                if (*comparison == ">=") return value >= limit;
-                if (*comparison == "<>") return value != limit;
-                if (*comparison == "=") return value == limit;
-                if (*comparison == "<") return value < limit;
-                return value > limit;
-            };
-            if (integer_column) {
-                const auto limit = parse_integer_token(literal);
-                if (!limit || !trim_expression(literal).empty()) {
-                    unsupported_column_write(file, table, column, "Expected an integer validation operand");
+                // Text and full-expression rules (Like, ="abc", <>, functions) go to the evaluator,
+                // which resolves [Column] references against the row being validated.
+                const auto resolve = [&](std::string_view name) -> Value {
+                    for (std::size_t c = 0; c < definition.columns.size() && c < row.size(); ++c) {
+                        if (ascii_equal_ignore_case(definition.columns[c].name, name)) {
+                            return row[c];
+                        }
+                    }
+                    // An unresolved reference (e.g. a bare token such as "Infinity") is an
+                    // unsupported rule, not a NULL value.
+                    throw std::invalid_argument("Validation rule references unknown column '" +
+                                                std::string(name) + "'");
+                };
+                // A rule without a leading [Column] reference applies to the current column, so
+                // qualify it with the column name before evaluation.
+                std::string qualified;
+                const auto& raw_rule = *column.validation_rule;
+                const bool starts_with_reference =
+                    trim_expression(raw_rule).empty() || trim_expression(raw_rule).front() == '[';
+                if (starts_with_reference) {
+                    qualified = raw_rule;
+                } else {
+                    qualified = "[" + column.name + "] " + raw_rule;
                 }
-                if (const auto value = integer_value()) {
-                    accepted = compare(*value, *limit);
+                Value outcome;
+                try {
+                    outcome = evaluate_expression(qualified, resolve, current_iso8601());
+                } catch (const std::invalid_argument& error) {
+                    unsupported_column_write(file, table, column, error.what());
                 }
-            } else if (floating_column) {
-                const auto limit = parse_floating_validation_token(literal);
-                if (!limit || !trim_expression(literal).empty()) {
-                    unsupported_column_write(file, table, column,
-                                             "Expected a finite numeric validation operand");
-                }
-                if (const auto value = floating_value_for_validation(row[i])) {
-                    accepted = compare(*value, *limit);
-                }
+                accepted = std::holds_alternative<bool>(outcome) ? std::get<bool>(outcome)
+                                                                  : (!std::holds_alternative<std::monostate>(outcome));
             } else {
-                const auto limit = parse_decimal_validation_token(literal);
-                if (!limit || !trim_expression(literal).empty()) {
-                    unsupported_column_write(file, table, column,
-                                             "Expected a finite decimal validation operand");
-                }
-                if (const auto value = decimal_value_for_validation(row[i])) {
-                    const int order = compare_decimal_validation_numbers(*value, *limit);
-                    if (*comparison == "<=") accepted = order <= 0;
-                    if (*comparison == ">=") accepted = order >= 0;
-                    if (*comparison == "<>") accepted = order != 0;
-                    if (*comparison == "=") accepted = order == 0;
-                    if (*comparison == "<") accepted = order < 0;
-                    if (*comparison == ">") accepted = order > 0;
-                }
+                    auto literal = rule.substr(comparison->size());
+                const auto compare = [&](auto value, auto limit) {
+                    if (*comparison == "<=") return value <= limit;
+                    if (*comparison == ">=") return value >= limit;
+                    if (*comparison == "<>") return value != limit;
+                    if (*comparison == "=") return value == limit;
+                    if (*comparison == "<") return value < limit;
+                    return value > limit;
+                };
+                if (integer_column) {
+                    const auto limit = parse_integer_token(literal);
+                    if (!limit || !trim_expression(literal).empty()) {
+                        unsupported_column_write(file, table, column, "Expected an integer validation operand");
+                    }
+                    if (const auto value = integer_value()) {
+                        accepted = compare(*value, *limit);
+                    }
+                } else if (floating_column) {
+                    const auto limit = parse_floating_validation_token(literal);
+                    if (!limit || !trim_expression(literal).empty()) {
+                        unsupported_column_write(file, table, column,
+                                                 "Expected a finite numeric validation operand");
+                    }
+                    if (const auto value = floating_value_for_validation(row[i])) {
+                        accepted = compare(*value, *limit);
+                    }
+                } else {
+                    const auto limit = parse_decimal_validation_token(literal);
+                    if (!limit || !trim_expression(literal).empty()) {
+                        unsupported_column_write(file, table, column,
+                                                 "Expected a finite decimal validation operand");
+                    }
+                    if (const auto value = decimal_value_for_validation(row[i])) {
+                        const int order = compare_decimal_validation_numbers(*value, *limit);
+                        if (*comparison == "<=") accepted = order <= 0;
+                        if (*comparison == ">=") accepted = order >= 0;
+                        if (*comparison == "<>") accepted = order != 0;
+                        if (*comparison == "=") accepted = order == 0;
+                        if (*comparison == "<") accepted = order < 0;
+                        if (*comparison == ">") accepted = order > 0;
+                    }
+            }
             }
         }
         if (!accepted) {
@@ -2929,12 +3374,45 @@ std::vector<RowId> append_rows_impl(Jet4WriteContext& context,
                                     table.name,
                                     "Row insertion currently requires the table usage maps to share one declaration page");
         }
+        const bool has_calculated = !allow_catalog_table &&
+            std::any_of(definition.columns.begin(), definition.columns.end(),
+                        [](const auto& column) { return column.calculated && column.calculated_expression; });
         const bool has_defaults = !allow_catalog_table &&
             std::any_of(definition.columns.begin(), definition.columns.end(),
                         [](const auto& column) { return column.default_expression.has_value(); });
         const bool has_validators = !allow_catalog_table && has_column_validators(context, table_index);
+        std::vector<std::size_t> auto_number_columns;
+        std::vector<std::size_t> complex_columns;
+        if (!allow_catalog_table) {
+            for (std::size_t index = 0; index < definition.columns.size(); ++index) {
+                const auto& column = definition.columns[index];
+                if ((column.flags & auto_number_column_flag) == 0) {
+                    continue;
+                }
+                // ACE complex columns use the shared complex-type counter (table header offset 28),
+                // not the LONG AutoNumber counter, and can coexist with a LONG AutoNumber column.
+                if (column.type == 0x12 && file.format().version != EngineVersion::jet4) {
+                    complex_columns.push_back(index);
+                } else {
+                    auto_number_columns.push_back(index);
+                }
+            }
+        }
+        const bool honor_explicit_auto_numbers =
+            context.allow_auto_number_insert != nullptr &&
+            table_index < context.allow_auto_number_insert->size() &&
+            (*context.allow_auto_number_insert)[table_index];
+        const auto definition_header = file.read_page(table.definition_page_number);
+        std::int32_t next_auto_number = 0;
+        if (!auto_number_columns.empty()) {
+            next_auto_number = static_cast<std::int32_t>(read_u32(definition_header, next_auto_number_offset));
+        }
+        std::int32_t next_complex_number = 0;
+        if (!complex_columns.empty()) {
+            next_complex_number = static_cast<std::int32_t>(read_u32(definition_header, next_complex_number_offset));
+        }
         std::optional<std::vector<std::vector<Value>>> resolved_rows;
-        if (has_defaults || has_validators) {
+        if (has_defaults || has_validators || has_calculated || !auto_number_columns.empty() || !complex_columns.empty()) {
             resolved_rows = input_rows;
             for (auto& row : *resolved_rows) {
                 if (row.size() > definition.columns.size()) {
@@ -2946,6 +3424,45 @@ std::vector<RowId> append_rows_impl(Jet4WriteContext& context,
                         const auto& column = definition.columns[i];
                         if (column.default_expression && std::holds_alternative<std::monostate>(row[i])) {
                             row[i] = evaluate_column_default(file, table, column);
+                        }
+                    }
+                }
+                for (const std::size_t auto_column : auto_number_columns) {
+                    const auto& cell = row[auto_column];
+                    if (honor_explicit_auto_numbers && std::holds_alternative<std::int32_t>(cell)) {
+                        const auto explicit_value = std::get<std::int32_t>(cell);
+                        if (explicit_value > next_auto_number) {
+                            next_auto_number = explicit_value;
+                        }
+                        row[auto_column] = explicit_value;
+                    } else {
+                        if (next_auto_number == std::numeric_limits<std::int32_t>::max()) {
+                            unsupported_table_write(file, table.name, "AutoNumber counter is exhausted");
+                        }
+                        ++next_auto_number;
+                        row[auto_column] = next_auto_number;
+                    }
+                }
+                for (const std::size_t complex_column : complex_columns) {
+                    const auto& cell = row[complex_column];
+                    if (honor_explicit_auto_numbers && std::holds_alternative<std::int32_t>(cell)) {
+                        const auto explicit_value = std::get<std::int32_t>(cell);
+                        if (explicit_value > next_complex_number) {
+                            next_complex_number = explicit_value;
+                        }
+                        row[complex_column] = explicit_value;
+                    } else {
+                        if (next_complex_number == std::numeric_limits<std::int32_t>::max()) {
+                            unsupported_table_write(file, table.name, "Complex-type AutoNumber counter is exhausted");
+                        }
+                        ++next_complex_number;
+                        row[complex_column] = next_complex_number;
+                    }
+                }
+                if (has_calculated) {
+                    for (std::size_t i = 0; i < definition.columns.size(); ++i) {
+                        if (definition.columns[i].calculated && definition.columns[i].calculated_expression) {
+                            row[i] = BlobValue{encode_calculated_cell(file, table, definition.columns[i], row)};
                         }
                     }
                 }
@@ -3161,6 +3678,16 @@ std::vector<RowId> append_rows_impl(Jet4WriteContext& context,
         write_u32(updated_definition_page,
                   16,
                   definition.row_count + static_cast<std::uint32_t>(rows.size()));
+        if (!auto_number_columns.empty()) {
+            write_u32(updated_definition_page,
+                      next_auto_number_offset,
+                      static_cast<std::uint32_t>(next_auto_number));
+        }
+        if (!complex_columns.empty()) {
+            write_u32(updated_definition_page,
+                      next_complex_number_offset,
+                      static_cast<std::uint32_t>(next_complex_number));
+        }
         for (std::size_t physical_index = 0;
              physical_index < definition.physical_indexes.size();
              ++physical_index) {
@@ -3421,6 +3948,407 @@ TableDefinition add_jet4_index(Jet4WriteContext& context, std::size_t table_inde
     return updated;
 }
 
+TableDefinition add_jet4_column(Jet4WriteContext& context, std::size_t table_index,
+                                const ColumnBuilder& column) {
+    const auto& table = context.schema.tables.at(table_index);
+    if (!context.writable) {
+        unsupported_table_write(context.file, table.name, "Column creation requires a writable database");
+    }
+    if (!context.write_state_valid) {
+        throw_table_error(DatabaseErrorCode::io_error, context.file, table.name,
+                          "Database write state is invalid after a previous write failure");
+    }
+    const auto file = PageFile::open(context.file.path());
+    if (file.page_count() != context.file.page_count()) {
+        throw_table_error(DatabaseErrorCode::io_error, file, table.name,
+                          "Database file size changed outside this writable handle");
+    }
+    auto definition = read_current_table_definition(file, table);
+    validate_local_table(file, table, definition);
+
+    const auto same_name = [](const std::string& lhs, const std::string& rhs) {
+        const auto lower_ascii = [](unsigned char c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; };
+        return lhs.size() == rhs.size() &&
+               std::equal(lhs.begin(), lhs.end(), rhs.begin(), rhs.end(),
+                          [&](char a, char b) { return lower_ascii(a) == lower_ascii(b); });
+    };
+    if (column.name().empty() || column.name().size() > 64 ||
+        !std::all_of(column.name().begin(), column.name().end(), [](unsigned char c) {
+            return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+                   c == '_' || c == ' ';
+        }) || column.name().front() == ' ' || column.name().back() == ' ') {
+        unsupported_table_write(file, table.name,
+                                "Column names currently support 1-64 ASCII letters, digits, spaces, and underscores");
+    }
+    for (const auto& existing : definition.columns) {
+        if (same_name(existing.name, column.name())) {
+            unsupported_table_write(file, table.name, "A column with this name already exists");
+        }
+    }
+    const bool boolean_column = jet4_is_boolean_type(column.type());
+    const auto* fixed_type = jet4_fixed_type(column.type());
+    const auto* variable_type = jet4_variable_type(column.type());
+    if (!boolean_column && (fixed_type == nullptr) == (variable_type == nullptr)) {
+        unsupported_table_write(file, table.name,
+                                "Adding a column supports BOOLEAN, fixed integral/float, TEXT, BINARY and NUMERIC columns only");
+    }
+    if (column.type() == DataType::numeric) {
+        const auto precision = column.precision().value_or(18);
+        const auto scale = column.scale().value_or(0);
+        if (precision < 1 || precision > 28) {
+            unsupported_table_write(file, table.name, "A NUMERIC precision must be between 1 and 28");
+        }
+        if (scale > 28) {
+            unsupported_table_write(file, table.name, "A NUMERIC scale must be between 0 and 28");
+        }
+    }
+    if (column.text_sort_order() && column.type() != DataType::text &&
+        column.type() != DataType::memo) {
+        unsupported_table_write(file, table.name, "A text sort order can only be set on TEXT or MEMO columns");
+    }
+    if (column.type() == DataType::int64 && file.format().version == EngineVersion::jet4) {
+        unsupported_table_write(file, table.name,
+                                "LONG LONG columns are ACE-only and cannot be added to a Jet4 V2000/V2003 file");
+    }
+    if (column.auto_number()) {
+        // Jackcess only allows one AutoNumber column per type and a single new one here.
+        if (column.type() != DataType::int32) {
+            unsupported_table_write(file, table.name, "Only LONG columns can be AutoNumber columns");
+        }
+        for (const auto& existing : definition.columns) {
+            if ((existing.flags & auto_number_column_flag) != 0 && existing.type == jet4_long_type_code) {
+                unsupported_table_write(file, table.name,
+                                        "A table can only have one LONG AutoNumber column");
+            }
+        }
+    }
+    // The current row layout must be dense; otherwise fixed offsets or variable indexes cannot be
+    // computed without rewriting existing rows, which this slice does not do.
+    if (definition.maximum_column_count != definition.columns.size() ||
+        definition.column_count != definition.columns.size()) {
+        unsupported_table_write(file, table.name,
+                                "Adding a column requires a dense table definition without deleted columns");
+    }
+
+    Jet4ColumnPlacement placement{};
+    // Holds the selector-page edit when a MEMO/OLE column appends usage-map rows.
+    std::map<std::uint64_t, std::vector<std::uint8_t>> selector_page_updates;
+    placement.column_number = static_cast<std::uint16_t>(definition.columns.size());
+    std::uint16_t max_id = 0;
+    std::uint64_t fixed_size = 0;
+    std::uint16_t max_variable_index = 0;
+    for (const auto& existing : definition.columns) {
+        max_id = std::max(max_id, existing.column_id);
+        if ((existing.flags & 0x01) != 0 && !jet4_is_boolean_type(existing.type)) {
+            fixed_size = std::max<std::uint64_t>(fixed_size,
+                                                 static_cast<std::uint64_t>(existing.fixed_data_offset) + existing.length);
+        }
+        if ((existing.flags & 0x01) == 0) {
+            max_variable_index = std::max<std::uint16_t>(
+                max_variable_index, static_cast<std::uint16_t>(existing.variable_table_index + 1));
+        }
+    }
+    placement.column_id = static_cast<std::uint16_t>(max_id + 1);
+    placement.precision = column.precision().value_or(18);
+    placement.scale = column.scale().value_or(0);
+    if (column.text_sort_order()) {
+        placement.text_sort_order = Jet4TextSortOrder{column.text_sort_order()->lcid,
+                                                      static_cast<std::uint8_t>(column.text_sort_order()->version)};
+    }
+    if (boolean_column) {
+        placement.type_code = jet4_boolean_type_code;
+        placement.flags = 0x03;
+        placement.length = 1;
+        placement.fixed_data_offset = 0;
+    } else if (fixed_type != nullptr) {
+        if (fixed_size + fixed_type->byte_size > std::numeric_limits<std::uint16_t>::max()) {
+            unsupported_table_write(file, table.name, "Table fixed data layout exceeds the format limit");
+        }
+        placement.type_code = fixed_type->jet_type_code;
+        placement.flags = static_cast<std::uint8_t>(0x03 | (column.auto_number() ? 0x04 : 0x00));
+        placement.length = fixed_type->byte_size;
+        placement.fixed_data_offset = static_cast<std::uint16_t>(fixed_size);
+    } else {
+        placement.type_code = variable_type->jet_type_code;
+        placement.flags = 0x02;
+        placement.length = variable_type->maximum_byte_size;
+        placement.variable_table_index = max_variable_index;
+        if (column.type() == DataType::numeric) {
+            placement.length = 17;
+        }
+        if (jet4_is_long_value_type(column.type())) {
+            // MEMO/OLE columns keep their payload in LVAL pages and add two usage-map rows on the
+            // table's selector page. Reject when that page has no room rather than corrupt it.
+            placement.length = 0;
+            std::vector<std::uint8_t> row_numbers;
+            if (!append_empty_usage_map_rows(file, table.name, selector_page_updates,
+                                             definition.owned_pages.page_number, 2, row_numbers)) {
+                unsupported_table_write(file, table.name,
+                                        "Usage-map selector page has no room for a new MEMO/OLE column");
+            }
+            Jet4ColumnPlacement::LongValueUsageMap map;
+            map.owned_row_number = row_numbers.at(0);
+            map.owned_page_number = static_cast<std::uint32_t>(definition.owned_pages.page_number);
+            map.free_row_number = row_numbers.at(1);
+            map.free_page_number = static_cast<std::uint32_t>(definition.owned_pages.page_number);
+            placement.long_value_usage_map = map;
+        }
+    }
+
+    auto write = definition_with_added_jet4_column(file, table, definition, placement, column.name(),
+                                                   file.page_count());
+    Jet4StagedPages staged;
+    for (auto& update : selector_page_updates) {
+        staged.pages.insert_or_assign(update.first, std::move(update.second));
+    }
+    stage_definition_write(file, staged, std::move(write));
+    write_jet4_schema_pages(context, file, table.name, staged, {});
+    auto updated = read_table_definition(context.file, table.definition_page_number);
+    updated.column_properties_available = table.definition.column_properties_available;
+    return updated;
+}
+
+void update_jet4_row_impl(Jet4WriteContext& context, std::size_t table_index, RowId row_id,
+                          const std::vector<Value>& values, CascadeSeed& seed,
+                          const std::vector<std::uint8_t>* property_bytes, bool allow_complex);
+
+void add_jet4_complex_item(Jet4WriteContext& context, std::size_t table_index,
+                           const std::string& column_name, RowId parent_row_id, const Value& value,
+                           const AttachmentPayload* attachment, const std::string* version_text);
+
+// Adds one multi-value/attachment item to a parent row's complex column. The parent cell stores a
+// foreign key; a new key is assigned (max flat key + 1) when the cell is empty. A flat-table row
+// [fk, pk, value] is appended and the parent row's key is written back in the same batch.
+void add_jet4_complex_value(Jet4WriteContext& context,
+                            std::size_t table_index,
+                            const std::string& column_name,
+                            RowId parent_row_id,
+                            const Value& value,
+                            const AttachmentPayload* attachment) {
+    add_jet4_complex_item(context, table_index, column_name, parent_row_id, value, attachment, nullptr);
+}
+
+void add_jet4_complex_version(Jet4WriteContext& context, std::size_t table_index,
+                              const std::string& column_name, RowId parent_row_id,
+                              const std::string& text) {
+    add_jet4_complex_item(context, table_index, column_name, parent_row_id, Value{}, nullptr, &text);
+}
+
+Value current_local_datetime() {
+    const auto now = std::chrono::system_clock::now();
+    const auto seconds = std::chrono::duration_cast<std::chrono::seconds>(now.time_since_epoch()).count();
+    const std::time_t local = static_cast<std::time_t>(seconds);
+    std::tm broken{};
+    localtime_r(&local, &broken);
+    char buffer[32];
+    std::strftime(buffer, sizeof(buffer), "%Y-%m-%dT%H:%M", &broken);
+    return DateTimeValue{std::string(buffer)};
+}
+
+void add_jet4_complex_item(Jet4WriteContext& context, std::size_t table_index,
+                           const std::string& column_name, RowId parent_row_id, const Value& value,
+                           const AttachmentPayload* attachment, const std::string* version_text) {
+    const auto& parent_table = context.schema.tables.at(table_index);
+    if (!context.writable) {
+        unsupported_table_write(context.file, parent_table.name,
+                                "Complex value creation requires a writable database");
+    }
+    std::lock_guard<std::recursive_mutex> write_lock(context.write_mutex);
+    if (!context.write_state_valid) {
+        throw_table_error(DatabaseErrorCode::io_error, context.file, parent_table.name,
+                          "Database write state is invalid after a previous write failure");
+    }
+    const auto file = PageFile::open(context.file.path());
+    if (file.page_count() != context.file.page_count()) {
+        throw_table_error(DatabaseErrorCode::io_error, file, parent_table.name,
+                          "Database file size changed outside this writable handle");
+    }
+    const auto& parent_columns = context.columns->at(table_index);
+    const auto parent_column = std::find_if(parent_table.definition.columns.begin(),
+                                            parent_table.definition.columns.end(),
+                                            [&](const auto& candidate) {
+        return ascii_equal_ignore_case(candidate.name, column_name);
+    });
+    if (parent_column == parent_table.definition.columns.end() || parent_column->type != 0x12) {
+        unsupported_table_write(file, parent_table.name, "Named column is not a complex column");
+    }
+    const auto& reference = parent_columns.at(parent_column->column_number).complex_column_reference;
+    const bool is_attachment = attachment != nullptr;
+    const bool is_version = version_text != nullptr;
+    const auto expected_type = is_attachment ? ComplexColumnType::attachment
+                              : is_version  ? ComplexColumnType::version_history
+                                            : ComplexColumnType::multi_value;
+    if (!reference || reference->type != expected_type || !reference->flat_table_name ||
+        !reference->primary_key_column_name || !reference->foreign_key_column_name) {
+        unsupported_table_write(file, parent_table.name,
+                                is_attachment ? "Attachment creation requires a resolved attachment column"
+                                : is_version   ? "Version creation requires a resolved version-history column"
+                                               : "Multi-value creation requires a resolved multi-value column");
+    }
+    const auto flat_position = std::find_if(context.schema.tables.begin(), context.schema.tables.end(),
+                                            [&](const auto& table) {
+        return table.definition_page_number == reference->flat_table_page_number;
+    });
+    if (flat_position == context.schema.tables.end()) {
+        throw_table_error(DatabaseErrorCode::corrupted_file, file, parent_table.name,
+                          "Complex column references an unknown flat table");
+    }
+    const auto flat_index = static_cast<std::size_t>(flat_position - context.schema.tables.begin());
+    const auto& flat_table = *flat_position;
+    const auto flat_fk = std::find_if(flat_table.definition.columns.begin(),
+                                      flat_table.definition.columns.end(), [&](const auto& candidate) {
+        return ascii_equal_ignore_case(candidate.name, *reference->foreign_key_column_name);
+    });
+    const auto flat_pk = std::find_if(flat_table.definition.columns.begin(),
+                                      flat_table.definition.columns.end(), [&](const auto& candidate) {
+        return ascii_equal_ignore_case(candidate.name, *reference->primary_key_column_name);
+    });
+    if (flat_fk == flat_table.definition.columns.end() || flat_pk == flat_table.definition.columns.end()) {
+        throw_table_error(DatabaseErrorCode::corrupted_file, file, parent_table.name,
+                          "Complex flat table is missing its key columns");
+    }
+
+    // Determine the foreign key: an existing one from the parent row, else one past the flat
+    // table's largest key.
+    const TableDefinition parent_definition = read_current_table_definition(file, parent_table);
+    TableRowReader parent_reader(file, parent_table.name, parent_definition);
+    const auto old_row = parent_reader.read_at(parent_row_id.page_number, parent_row_id.row_number);
+    const auto old_values = decode_row_values(file, parent_table, parent_definition, old_row);
+    const auto existing_key = decode_jet4_complex_value_foreign_key(file, parent_table.name, old_row,
+                                                                    *parent_column);
+    std::int32_t foreign_key = 0;
+    if (existing_key) {
+        foreign_key = *existing_key;
+    } else {
+        const auto flat_rows = read_table_rows(file, flat_table.name, flat_table.definition);
+        std::int32_t maximum = 0;
+        for (const auto& row : flat_rows) {
+            const auto key_value = decode_jet4_value(file, flat_table.name, row, *flat_fk);
+            if (const auto* key = std::get_if<std::int32_t>(&key_value)) {
+                maximum = std::max(maximum, *key);
+            }
+        }
+        if (maximum == std::numeric_limits<std::int32_t>::max()) {
+            unsupported_table_write(file, parent_table.name, "Complex flat table key space is exhausted");
+        }
+        foreign_key = maximum + 1;
+    }
+
+    // Append the flat row first so a parent key write failure leaves no dangling reference.
+    std::vector<Value> flat_row(flat_table.definition.columns.size(), std::monostate{});
+    flat_row[static_cast<std::size_t>(flat_fk - flat_table.definition.columns.begin())] = foreign_key;
+    // The catalog append path does not run AutoNumber assignment, so supply the primary key
+    // explicitly: one past the largest existing key (also past the header counter, which may lag).
+    if ((flat_pk->flags & 0x04) != 0) {
+        const auto flat_header = file.read_page(flat_table.definition_page_number);
+        std::int32_t next_key = static_cast<std::int32_t>(read_u32(flat_header, next_auto_number_offset));
+        for (const auto& row : read_table_rows(file, flat_table.name, flat_table.definition)) {
+            const auto key_value = decode_jet4_value(file, flat_table.name, row, *flat_pk);
+            if (const auto* key = std::get_if<std::int32_t>(&key_value)) {
+                next_key = std::max(next_key, *key);
+            }
+        }
+        if (next_key == std::numeric_limits<std::int32_t>::max()) {
+            unsupported_table_write(file, parent_table.name, "Complex flat table AutoNumber is exhausted");
+        }
+        flat_row[static_cast<std::size_t>(flat_pk - flat_table.definition.columns.begin())] = next_key + 1;
+    }
+    const auto flat_pk_position = static_cast<std::size_t>(flat_pk - flat_table.definition.columns.begin());
+    const auto flat_fk_position = static_cast<std::size_t>(flat_fk - flat_table.definition.columns.begin());
+    if (is_attachment) {
+        // Attachment columns: FileData (OLE wrapper), FileName, FileType, FileTimeStamp, FileURL,
+        // FileFlags. Column roles follow the same name/type rules as the reader.
+        const auto column_position = [&](std::string_view name) -> std::optional<std::size_t> {
+            for (std::size_t i = 0; i < flat_table.definition.columns.size(); ++i) {
+                if (ascii_equal_ignore_case(flat_table.definition.columns[i].name, name)) {
+                    return i;
+                }
+            }
+            return std::nullopt;
+        };
+        const auto data_pos = column_position("FileData");
+        const auto name_pos = column_position("FileName");
+        const auto type_pos = column_position("FileType");
+        const auto time_pos = column_position("FileTimeStamp");
+        if (!data_pos || !name_pos) {
+            unsupported_table_write(file, parent_table.name,
+                                    "Attachment flat table is missing its FileData or FileName column");
+        }
+        // OLE wrapper: 4-byte type 0 (raw), 4-byte length, then [4-byte content header length][file].
+        std::vector<std::uint8_t> wrapped(8, 0);
+        const auto inner_size = static_cast<std::uint32_t>(attachment->data.size());
+        std::vector<std::uint8_t> inner{4, 0, 0, 0};  // content header length = 4
+        inner.insert(inner.end(), attachment->data.begin(), attachment->data.end());
+        write_u32(wrapped, 0, 0);
+        write_u32(wrapped, 4, static_cast<std::uint32_t>(inner.size()));
+        wrapped.insert(wrapped.end(), inner.begin(), inner.end());
+        flat_row[*data_pos] = BlobValue{std::move(wrapped)};
+        flat_row[*name_pos] = attachment->file_name;
+        if (type_pos) {
+            const auto dot = attachment->file_name.rfind('.');
+            flat_row[*type_pos] = dot == std::string::npos ? std::string{}
+                                                           : attachment->file_name.substr(dot + 1);
+        }
+        if (time_pos) {
+            flat_row[*time_pos] = current_local_datetime();
+        }
+    } else if (is_version) {
+        // Version history: a MEMO column holds the text and a SHORT_DATE_TIME column the time.
+        std::optional<std::size_t> value_pos;
+        std::optional<std::size_t> modified_pos;
+        for (std::size_t i = 0; i < flat_table.definition.columns.size(); ++i) {
+            if (i == flat_pk_position || i == flat_fk_position) {
+                continue;
+            }
+            const auto type = flat_table.definition.columns[i].type;
+            if (!value_pos && type == 0x0c) {
+                value_pos = i;
+            } else if (!modified_pos && type == 0x08) {
+                modified_pos = i;
+            }
+        }
+        if (!value_pos) {
+            unsupported_table_write(file, parent_table.name,
+                                    "Version-history flat table is missing its MEMO value column");
+        }
+        flat_row[*value_pos] = MemoValue{*version_text, {}};
+        if (modified_pos) {
+            flat_row[*modified_pos] = current_local_datetime();
+        }
+    } else {
+        // The scalar item lives in the flat table's value column: the one column that is neither
+        // the foreign key, the AutoNumber primary key, nor a key column of the composite index.
+        const auto value_position = [&]() -> std::optional<std::size_t> {
+            for (std::size_t i = 0; i < flat_table.definition.columns.size(); ++i) {
+                if (i == flat_pk_position || i == flat_fk_position) {
+                    continue;
+                }
+                const auto& candidate = flat_table.definition.columns[i];
+                if (candidate.type == 0x0a || candidate.type == 0x0c) {
+                    return i;
+                }
+            }
+            return std::nullopt;
+        }();
+        if (!value_position) {
+            unsupported_table_write(file, parent_table.name,
+                                    "Complex flat table has no TEXT value column for the item");
+        }
+        flat_row[*value_position] = value;
+    }
+    // The primary key column is an AutoNumber; leaving it NULL lets append assign the next value.
+    // The flat table is a hidden (f_ prefixed) table; append through the catalog path that permits
+    // non-user tables.
+    append_jet4_catalog_rows(context, flat_index, {flat_row});
+
+    if (!existing_key) {
+        auto updated_values = old_values;
+        updated_values[parent_column->column_number] = foreign_key;
+        CascadeSeed seed;
+        update_jet4_row_impl(context, table_index, parent_row_id, updated_values, seed, nullptr, true);
+    }
+}
+
 std::vector<RowId> append_jet4_rows(Jet4WriteContext& context,
                                     std::size_t table_index,
                                     const std::vector<std::vector<Value>>& rows) {
@@ -3438,7 +4366,8 @@ void update_jet4_row_impl(Jet4WriteContext& context,
                           RowId row_id,
                           const std::vector<Value>& values,
                           CascadeSeed& seed,
-                          const std::vector<std::uint8_t>* property_bytes = nullptr) {
+                          const std::vector<std::uint8_t>* property_bytes = nullptr,
+                          bool allow_complex = false) {
     if (!context.writable) {
         throw DatabaseError(DatabaseErrorCode::unsupported_operation,
                             "Database was opened read-only; reopen it in read-write mode to update rows",
@@ -3464,7 +4393,7 @@ void update_jet4_row_impl(Jet4WriteContext& context,
                               "Database file size changed outside this writable handle");
         }
         const TableDefinition definition = read_current_table_definition(file, table);
-        validate_local_table(file, table, definition, property_bytes != nullptr);
+        validate_local_table(file, table, definition, property_bytes != nullptr, false, allow_complex);
         const std::uint64_t fixed_data_size =
             fixed_row_data_size(file, table, definition, property_bytes != nullptr);
 
@@ -3493,7 +4422,25 @@ void update_jet4_row_impl(Jet4WriteContext& context,
             validated_values = values;
             apply_column_validators(context, table_index, *validated_values);
         }
-        const auto& effective_values = validated_values ? *validated_values : values;
+        std::optional<std::vector<Value>> auto_number_values;
+        if (!property_bytes &&
+            std::any_of(definition.columns.begin(), definition.columns.end(), [](const auto& column) {
+                return (column.flags & auto_number_column_flag) != 0;
+            })) {
+            // AutoNumber values are immutable during updates: restore the stored value regardless
+            // of what the caller passed, so the counter and existing keys stay consistent.
+            auto_number_values = validated_values ? *validated_values : values;
+            const auto old_values = decode_row_values(file, table, definition, old_row);
+            const std::size_t count = std::min(auto_number_values->size(), old_values.size());
+            for (std::size_t index = 0; index < count; ++index) {
+                if ((definition.columns[index].flags & auto_number_column_flag) != 0) {
+                    (*auto_number_values)[index] = old_values[index];
+                }
+            }
+        }
+        const auto& effective_values = auto_number_values
+                                           ? *auto_number_values
+                                           : (validated_values ? *validated_values : values);
         std::optional<std::uint16_t> legacy_property_column;
         if (property_bytes) {
             const auto column = std::find_if(definition.columns.begin(), definition.columns.end(),

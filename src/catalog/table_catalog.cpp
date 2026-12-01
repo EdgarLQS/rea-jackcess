@@ -3,8 +3,15 @@
 #include "property_map.hpp"
 #include "system_catalog.hpp"
 #include "../format/jet_format.hpp"
+#include "../index/index_cursor.hpp"
+#include "../value/unicode_case.hpp"
 
+#include <algorithm>
+#include <map>
+#include <optional>
+#include <set>
 #include <utility>
+#include <string>
 
 namespace rea_jackcess::detail {
 namespace {
@@ -24,6 +31,62 @@ void add_error(TableSchemaCatalog& catalog,
     catalog.errors.push_back({name, message, page_number});
 }
 
+using CatalogRowLocation = std::pair<std::uint64_t, std::uint16_t>;
+
+// Access enumerates rows from the first MSysObjects index, then inserts names into separate
+// case-insensitive user/system sets. Mark only the first row for each name as listed. Using row
+// locations avoids decoding the index's compressed composite keys and preserves index traversal
+// order for names that compare equal in Java.
+std::optional<std::set<CatalogRowLocation>> listed_catalog_rows(
+    const PageFile& file,
+    const TableDefinition& catalog,
+    const std::vector<SystemCatalogObject>& objects) {
+    if (catalog.physical_indexes.empty() || catalog.physical_indexes.front().root_page_number == 0) {
+        return std::nullopt;
+    }
+
+    const auto tables_container = std::find_if(objects.begin(), objects.end(), [](const auto& object) {
+        return object.type == 3 && object.name == "Tables";
+    });
+    if (tables_container == objects.end() || !tables_container->id) {
+        return std::nullopt;
+    }
+
+    try {
+        IndexEntryCursor cursor(file, "MSysObjects", 2, catalog.physical_indexes.front().root_page_number);
+        std::map<CatalogRowLocation, const SystemCatalogObject*> objects_by_location;
+        for (const auto& object : objects) {
+            objects_by_location.emplace(CatalogRowLocation{object.page_number, object.row_number}, &object);
+        }
+
+        std::set<CatalogRowLocation> rows;
+        std::vector<std::string> user_names;
+        std::vector<std::string> system_names;
+        while (const auto entry = cursor.next_entry()) {
+            const CatalogRowLocation location{entry->row.page_number, entry->row.row_number};
+            const auto object = objects_by_location.find(location);
+            if (object == objects_by_location.end() || object->second->parent_id != tables_container->id ||
+                object->second->type != table_object_type || !object->second->name) {
+                continue;
+            }
+
+            const auto flags = object->second->flags.value_or(0);
+            const bool is_system = (static_cast<std::uint32_t>(flags) & system_object_flags) != 0;
+            auto& names = is_system ? system_names : user_names;
+            const bool name_seen = std::any_of(names.begin(), names.end(), [&](const auto& name) {
+                return java_string_equals_ignore_case_utf8(name, *object->second->name);
+            });
+            if (!name_seen) {
+                names.push_back(*object->second->name);
+                rows.insert(location);
+            }
+        }
+        return rows;
+    } catch (const DatabaseError&) {
+        return std::nullopt;
+    }
+}
+
 }
 
 TableSchemaCatalog read_table_schema_catalog(const PageFile& file) {
@@ -36,6 +99,7 @@ TableSchemaCatalog read_table_schema_catalog(const PageFile& file) {
 
     const auto system_catalog = read_table_definition(file, 2);
     const auto objects = read_system_catalog_objects(file, system_catalog);
+    const auto catalog_listed_rows = listed_catalog_rows(file, system_catalog, objects);
     TableSchemaCatalog result;
     for (const auto& object : objects) {
         if (!object.type || (*object.type != table_object_type &&
@@ -95,10 +159,12 @@ TableSchemaCatalog read_table_schema_catalog(const PageFile& file) {
                         auto defaults = property("DefaultValue");
                         auto rules = property("ValidationRule");
                         auto messages = property("ValidationText");
+                        auto expressions = property("Expression");
                         for (std::size_t index = 0; index < definition.columns.size(); ++index) {
                             definition.columns[index].nullable = nullable[index];
                             if (definition.columns[index].calculated) {
                                 definition.columns[index].calculated_result_type = calculated_result_types[index];
+                                definition.columns[index].calculated_expression = std::move(expressions[index]);
                             }
                             definition.columns[index].default_expression = std::move(defaults[index]);
                             definition.columns[index].validation_rule = std::move(rules[index]);
@@ -120,11 +186,14 @@ TableSchemaCatalog read_table_schema_catalog(const PageFile& file) {
             }
             const bool is_hidden = object.flags &&
                                    (static_cast<std::uint32_t>(*object.flags) & hidden_object_flags) != 0;
+            const bool is_listed = !catalog_listed_rows ||
+                                   catalog_listed_rows->count({object.page_number, object.row_number}) != 0;
             result.tables.push_back({
                 name,
                 static_cast<std::uint64_t>(*object.id),
                 std::move(object_type),
                 is_user_table,
+                is_listed,
                 false,
                 is_hidden,
                 std::move(definition),

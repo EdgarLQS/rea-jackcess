@@ -1,6 +1,7 @@
 #include "database_internal.hpp"
 
 #include "catalog/complex_column.hpp"
+#include "format/jet_format.hpp"
 #include "catalog/property_map.hpp"
 #include "catalog/row_reader.hpp"
 #include "catalog/system_catalog.hpp"
@@ -74,6 +75,25 @@ DataType public_data_type(std::uint8_t type_code) {
         default:
             return DataType::unknown;
     }
+}
+
+std::vector<ColumnInfo> public_columns(const detail::TableDefinition& definition) {
+    std::vector<ColumnInfo> result;
+    result.reserve(definition.columns.size());
+    for (const auto& column : definition.columns) {
+        result.push_back({column.name,
+                          public_data_type(column.calculated_result_type.value_or(column.type)),
+                          column.type,
+                          column.length,
+                          column.precision,
+                          column.scale,
+                          (column.flags & 0x01) != 0,
+                          column.calculated,
+                          column.nullable,
+                          column.complex_type_id,
+                          column.complex_value_foreign_key});
+    }
+    return result;
 }
 
 std::vector<IndexInfo> public_indexes(const detail::TableDefinition& definition) {
@@ -182,6 +202,7 @@ DatabaseState::DatabaseState(PageFile source_file,
     columns.reserve(schema.tables.size());
     column_validators.reserve(schema.tables.size());
     indexes.reserve(schema.tables.size());
+    allow_auto_number_insert.assign(schema.tables.size(), false);
     for (const auto& table : schema.tables) {
         std::vector<ColumnInfo> table_columns;
         table_columns.reserve(table.definition.columns.size());
@@ -1381,6 +1402,11 @@ const std::string& Table::object_type() const {
     return state.database->schema.tables[state.schema_index].object_type;
 }
 
+bool Table::is_listed() const {
+    const auto& state = checked_state(state_);
+    return state.database->schema.tables[state.schema_index].is_listed;
+}
+
 bool Table::is_user_table() const {
     const auto& state = checked_state(state_);
     return state.database->schema.tables[state.schema_index].is_user_table;
@@ -1461,9 +1487,10 @@ std::vector<PropertyMapInfo> object_property_maps(const detail::PageFile& file,
                                                   const std::string& name,
                                                   std::int16_t type,
                                                   std::optional<std::uint64_t> id) {
-    if (file.format().version != EngineVersion::jet4) {
+    if (!detail::has_jet4_page_layout(file.format().version)) {
         throw DatabaseError(DatabaseErrorCode::unsupported_operation,
-                            "Property maps are currently supported only for Jet4 databases", file.path());
+                            "Property maps are currently supported only for Jet4 and ACE databases",
+                            file.path());
     }
     const auto catalog = detail::read_table_definition(file, 2);
     const auto objects = detail::read_system_catalog_objects(file, catalog, name);
@@ -1493,6 +1520,38 @@ std::vector<PropertyMapInfo> object_property_maps(const detail::PageFile& file,
 
 }
 
+namespace {
+
+// Reloads a table definition that a write operation changed on disk. Column property fields keep
+// the in-memory values, since they are not part of the page definition itself.
+void refresh_cached_definition(detail::DatabaseState& state, std::size_t position) {
+    auto& table = state.schema.tables.at(position);
+    auto updated = detail::read_table_definition(state.file, table.definition_page_number);
+    const auto count = std::min(updated.columns.size(), table.definition.columns.size());
+    for (std::size_t column = 0; column < count; ++column) {
+        const auto& previous = table.definition.columns[column];
+        updated.columns[column].nullable = previous.nullable;
+        updated.columns[column].default_expression = previous.default_expression;
+        updated.columns[column].validation_rule = previous.validation_rule;
+        updated.columns[column].validation_text = previous.validation_text;
+    }
+    updated.column_properties_available = table.definition.column_properties_available;
+    state.indexes[position] = public_indexes(updated);
+    table.definition = std::move(updated);
+}
+
+std::optional<std::size_t> system_catalog_position(const detail::DatabaseState& state) {
+    for (std::size_t position = 0; position < state.schema.tables.size(); ++position) {
+        const auto& table = state.schema.tables[position];
+        if (table.definition_page_number == 2 && !table.is_user_table) {
+            return position;
+        }
+    }
+    return std::nullopt;
+}
+
+}
+
 std::vector<PropertyMapInfo> Table::property_maps() const {
     const auto& state = checked_state(state_);
     const auto& table = state.database->schema.tables.at(state.schema_index);
@@ -1510,7 +1569,8 @@ void save_object_property_maps(detail::DatabaseState& state, const std::string& 
                                const std::vector<std::uint8_t>& bytes) {
     if (!state.writable) {
         throw DatabaseError(DatabaseErrorCode::unsupported_operation,
-                            "Saving property maps requires a writable Jet4 database", state.file.path());
+                            "Saving property maps requires a writable Jet4 or ACE database",
+                            state.file.path());
     }
     const auto& tables = state.schema.tables;
     const auto catalog = std::find_if(tables.begin(), tables.end(), [](const auto& table) {
@@ -1597,6 +1657,7 @@ void Table::save_property_maps(const std::vector<PropertyMapInfo>& maps) {
     auto defaults = property("DefaultValue");
     auto rules = property("ValidationRule");
     auto messages = property("ValidationText");
+    auto expressions = property("Expression");
     const auto table_validation_rule = detail::read_text_property(
         database.file, table.name, table.definition_page_number, 0, bytes, "ValidationRule");
     const auto table_validation_text = detail::read_text_property(
@@ -1607,6 +1668,9 @@ void Table::save_property_maps(const std::vector<PropertyMapInfo>& maps) {
         table.definition.columns[i].default_expression = std::move(defaults[i]);
         table.definition.columns[i].validation_rule = std::move(rules[i]);
         table.definition.columns[i].validation_text = std::move(messages[i]);
+        if (table.definition.columns[i].calculated) {
+            table.definition.columns[i].calculated_expression = std::move(expressions[i]);
+        }
         database.columns[state.schema_index][i].nullable = nullable[i];
     }
     table.definition.table_validation_rule = table_validation_rule;
@@ -1817,7 +1881,8 @@ std::vector<RowId> Table::add_rows(const std::vector<std::vector<Value>>& rows) 
                                      state.database->write_mutex,
                                      nullptr,
                                      &state.database->columns,
-                                     &state.database->column_validators};
+                                     &state.database->column_validators,
+                                     &state.database->allow_auto_number_insert};
     return detail::append_jet4_rows(context, state.schema_index, rows);
 }
 
@@ -1830,7 +1895,8 @@ void Table::update_row(RowId row_id, const std::vector<Value>& values) {
                                      state.database->write_mutex,
                                      nullptr,
                                      &state.database->columns,
-                                     &state.database->column_validators};
+                                     &state.database->column_validators,
+                                     &state.database->allow_auto_number_insert};
     detail::run_jet4_write_operation(context, [&] {
         detail::update_jet4_row(context, state.schema_index, row_id, values);
     });
@@ -1848,6 +1914,24 @@ void Table::delete_row(RowId row_id) {
     });
 }
 
+void Table::allow_auto_number_insert(bool enabled) {
+    const auto& state = checked_state(state_);
+    std::lock_guard<std::recursive_mutex> lock(state.database->write_mutex);
+    if (state.schema_index >= state.database->allow_auto_number_insert.size()) {
+        throw std::out_of_range("Table schema index is outside the database catalog");
+    }
+    state.database->allow_auto_number_insert[state.schema_index] = enabled;
+}
+
+bool Table::allow_auto_number_insert() const {
+    const auto& state = checked_state(state_);
+    std::lock_guard<std::recursive_mutex> lock(state.database->write_mutex);
+    if (state.schema_index >= state.database->allow_auto_number_insert.size()) {
+        throw std::out_of_range("Table schema index is outside the database catalog");
+    }
+    return state.database->allow_auto_number_insert[state.schema_index];
+}
+
 void Table::add_index(const IndexBuilder& index) {
     const auto& state = checked_state(state_);
     auto& database = *state.database;
@@ -1857,6 +1941,63 @@ void Table::add_index(const IndexBuilder& index) {
         auto definition = detail::add_jet4_index(context, state.schema_index, index);
         auto indexes = public_indexes(definition);
         database.indexes[state.schema_index] = std::move(indexes);
+        database.schema.tables[state.schema_index].definition = std::move(definition);
+    });
+}
+
+void Table::add_complex_value(std::string_view column_name, RowId parent_row_id, const Value& value) {
+    const auto& state = checked_state(state_);
+    auto& database = *state.database;
+    detail::Jet4WriteContext context{database.file, database.schema, database.writable,
+                                     database.write_state_valid, database.write_mutex};
+    context.columns = &database.columns;
+    context.column_validators = &database.column_validators;
+    context.allow_auto_number_insert = &database.allow_auto_number_insert;
+    detail::run_jet4_write_operation(context, [&] {
+        detail::add_jet4_complex_value(context, state.schema_index, std::string(column_name),
+                                       parent_row_id, value);
+    });
+}
+
+void Table::add_attachment(std::string_view column_name, RowId parent_row_id, std::string file_name,
+                           std::vector<std::uint8_t> file_data) {
+    const auto& state = checked_state(state_);
+    auto& database = *state.database;
+    detail::Jet4WriteContext context{database.file, database.schema, database.writable,
+                                     database.write_state_valid, database.write_mutex};
+    context.columns = &database.columns;
+    context.column_validators = &database.column_validators;
+    context.allow_auto_number_insert = &database.allow_auto_number_insert;
+    detail::AttachmentPayload attachment{std::move(file_name), std::move(file_data)};
+    detail::run_jet4_write_operation(context, [&] {
+        detail::add_jet4_complex_value(context, state.schema_index, std::string(column_name),
+                                       parent_row_id, Value{}, &attachment);
+    });
+}
+
+void Table::add_version(std::string_view column_name, RowId parent_row_id, std::string text) {
+    const auto& state = checked_state(state_);
+    auto& database = *state.database;
+    detail::Jet4WriteContext context{database.file, database.schema, database.writable,
+                                     database.write_state_valid, database.write_mutex};
+    context.columns = &database.columns;
+    context.column_validators = &database.column_validators;
+    context.allow_auto_number_insert = &database.allow_auto_number_insert;
+    detail::run_jet4_write_operation(context, [&] {
+        detail::add_jet4_complex_version(context, state.schema_index, std::string(column_name),
+                                         parent_row_id, text);
+    });
+}
+
+void Table::add_column(const ColumnBuilder& column) {
+    const auto& state = checked_state(state_);
+    auto& database = *state.database;
+    detail::Jet4WriteContext context{database.file, database.schema, database.writable,
+                                     database.write_state_valid, database.write_mutex};
+    detail::run_jet4_write_operation(context, [&] {
+        auto definition = detail::add_jet4_column(context, state.schema_index, column);
+        auto columns = public_columns(definition);
+        database.columns[state.schema_index] = std::move(columns);
         database.schema.tables[state.schema_index].definition = std::move(definition);
     });
 }
@@ -1886,32 +2027,16 @@ void Database::create_relationship(const RelationshipBuilder& relationship) {
     for (const auto& column : relationship.columns()) {
         definition.columns.emplace_back(column.from_column, column.to_column);
     }
+    std::vector<std::size_t> changed_tables;
     detail::run_jet4_write_operation(context, [&] {
-        const auto changed_tables = detail::create_jet4_relationship(context, definition);
-        std::vector<detail::TableDefinition> updated_definitions;
-        std::vector<std::vector<IndexInfo>> updated_indexes;
-        updated_definitions.reserve(changed_tables.size());
-        updated_indexes.reserve(changed_tables.size());
-        for (const auto position : changed_tables) {
-            auto& table = state_->schema.tables[position];
-            auto updated = detail::read_table_definition(state_->file, table.definition_page_number);
-            for (std::size_t column = 0; column < updated.columns.size(); ++column) {
-                const auto& previous = table.definition.columns.at(column);
-                updated.columns[column].nullable = previous.nullable;
-                updated.columns[column].default_expression = previous.default_expression;
-                updated.columns[column].validation_rule = previous.validation_rule;
-                updated.columns[column].validation_text = previous.validation_text;
-            }
-            updated.column_properties_available = table.definition.column_properties_available;
-            updated_indexes.push_back(public_indexes(updated));
-            updated_definitions.push_back(std::move(updated));
-        }
-        for (std::size_t i = 0; i < changed_tables.size(); ++i) {
-            const auto position = changed_tables[i];
-            state_->indexes[position] = std::move(updated_indexes[i]);
-            state_->schema.tables[position].definition = std::move(updated_definitions[i]);
-        }
+        changed_tables = detail::create_jet4_relationship(context, definition);
     });
+    for (const auto position : changed_tables) {
+        refresh_cached_definition(*state_, position);
+    }
+    if (const auto catalog = system_catalog_position(*state_)) {
+        refresh_cached_definition(*state_, *catalog);
+    }
 }
 
 Database::Database(std::shared_ptr<detail::DatabaseState> state) : state_(std::move(state)) {}
@@ -1942,12 +2067,9 @@ Database Database::open(const std::filesystem::path& path, DatabaseOpenMode mode
     }
     auto file = detail::PageFile::open(path);
     file.require_decodable();
-    const auto engine_version = file.format().version;
-    if (mode == DatabaseOpenMode::read_write &&
-        (engine_version == EngineVersion::ace2007 || engine_version == EngineVersion::ace2010 ||
-         engine_version == EngineVersion::ace2016 || engine_version == EngineVersion::ace2019)) {
+    if (mode == DatabaseOpenMode::read_write && file.encoded() && !file.has_codec()) {
         throw DatabaseError(DatabaseErrorCode::unsupported_operation,
-                            "Read-write access is not implemented for ACE databases",
+                            "Read-write access to an encoded database requires a page codec that can encode",
                             path);
     }
     auto schema = detail::read_table_schema_catalog(file);
@@ -2010,11 +2132,17 @@ Database Database::create(const std::filesystem::path& path, DatabaseFormat form
 Database Database::create(const std::filesystem::path& path,
                            DatabaseFormat format,
                            const std::vector<TableBuilder>& tables) {
-    if (!tables.empty() && format != DatabaseFormat::v2000 && format != DatabaseFormat::v2003) {
-        throw DatabaseError(DatabaseErrorCode::unsupported_operation,
-                            "Initial table schema creation currently supports Jet4 V2000 and V2003 files only",
-                            path);
-    }
+    // ACE formats seed an .accdb template and use the matching engine version for each table.
+    const auto engine_for = [](DatabaseFormat requested) {
+        switch (requested) {
+            case DatabaseFormat::v2007: return EngineVersion::ace2007;
+            case DatabaseFormat::v2010: return EngineVersion::ace2010;
+            case DatabaseFormat::v2016: return EngineVersion::ace2016;
+            case DatabaseFormat::v2019: return EngineVersion::ace2019;
+            default: return EngineVersion::jet4;
+        }
+    };
+    const EngineVersion engine = engine_for(format);
 
     if (detail::WriteJournal::pending(path)) {
         // The destination is replaced wholesale, so pre-images recorded for the old file must not
@@ -2036,7 +2164,7 @@ Database Database::create(const std::filesystem::path& path,
 
     auto staged = detail::stage_jet4_database(path, format);
     for (const auto& table : tables) {
-        detail::create_jet4_table(staged.temporary_path(), format, table);
+        detail::create_jet4_table(staged.temporary_path(), engine, table);
     }
 
     {
@@ -2090,6 +2218,77 @@ Database Database::create(const std::filesystem::path& path,
     }
     staged.publish();
     return Database::open(path);
+}
+
+Table Database::create_table(const TableBuilder& builder) {
+    if (!state_) {
+        throw std::logic_error("Database has no state; it may have been moved from");
+    }
+    const auto& file = state_->file;
+    const auto reject = [&](const char* message) {
+        return DatabaseError(DatabaseErrorCode::unsupported_operation, message, file.path());
+    };
+    if (!state_->writable) {
+        throw reject("Creating a table requires a read-write database handle");
+    }
+    if (!detail::has_jet4_page_layout(file.format().version) || file.format().page_size != 4096) {
+        throw reject("Creating a table in an existing database currently requires a Jet4 or ACE 4 KB page database");
+    }
+    if (!state_->write_state_valid) {
+        throw DatabaseError(DatabaseErrorCode::io_error,
+                            "A previous write left the database in an unknown state; reopen it before creating a table",
+                            file.path());
+    }
+
+    detail::Jet4WriteContext context{state_->file, state_->schema, state_->writable,
+                                     state_->write_state_valid, state_->write_mutex};
+    std::size_t new_schema_index = 0;
+    detail::run_jet4_write_operation(context, [&] {
+        const std::uint64_t definition_page = state_->file.page_count();
+        detail::create_jet4_table(state_->file.path(), state_->file.format().version, builder,
+                                  context.undo);
+        // Reopen the file so the in-memory page accessor sees the pages the writer appended.
+        state_->file = detail::PageFile::open(state_->file.path());
+        auto definition = detail::read_table_definition(state_->file, definition_page);
+        detail::ReadableTableSchema schema;
+        schema.name = builder.name();
+        schema.definition_page_number = definition_page;
+        schema.object_type = "Table";
+        schema.is_user_table = true;
+        schema.is_listed = true;
+        schema.is_linked = false;
+        schema.is_hidden = false;
+        schema.definition = std::move(definition);
+        std::vector<ColumnInfo> table_columns;
+        table_columns.reserve(schema.definition.columns.size());
+        for (const auto& column : schema.definition.columns) {
+            table_columns.push_back({column.name,
+                                     public_data_type(column.calculated_result_type.value_or(column.type)),
+                                     column.type,
+                                     column.length,
+                                     column.precision,
+                                     column.scale,
+                                     (column.flags & 0x01) != 0,
+                                     column.calculated,
+                                     column.nullable,
+                                     column.complex_type_id,
+                                     column.complex_value_foreign_key});
+        }
+        new_schema_index = state_->schema.tables.size();
+        state_->schema.tables.push_back(std::move(schema));
+        state_->columns.push_back(std::move(table_columns));
+        state_->column_validators.emplace_back(state_->schema.tables.back().definition.columns.size());
+        state_->allow_auto_number_insert.push_back(false);
+        state_->indexes.push_back(public_indexes(state_->schema.tables.back().definition));
+    });
+    if (const auto catalog = system_catalog_position(*state_)) {
+        refresh_cached_definition(*state_, *catalog);
+    }
+
+    auto table_state = std::make_shared<detail::TableState>();
+    table_state->database = state_;
+    table_state->schema_index = new_schema_index;
+    return Table(std::move(table_state));
 }
 
 const std::filesystem::path& Database::path() const {

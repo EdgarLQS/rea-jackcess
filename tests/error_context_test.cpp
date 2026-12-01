@@ -131,27 +131,27 @@ void test_page_out_of_range(const TemporaryDirectory& directory) {
     check(error.page_number() == file.page_count(), "the error should name the requested page");
 }
 
-// ACE is read-only, and the refusal carries the path so a caller can report it.
+// A table containing a complex column rejects row writes table-wide, and the refusal carries the
+// path so a caller can report it.
 void test_unsupported_operation(const std::filesystem::path& ace_fixture) {
     if (!std::filesystem::exists(ace_fixture)) {
         std::cout << "ACE fixture is missing: " << ace_fixture << '\n';
         return;
     }
-    const auto error = expect_error(
-        [&] { (void)Database::open(ace_fixture, DatabaseOpenMode::read_write); },
-        "an ACE read-write open");
-    check(error.code() == DatabaseErrorCode::unsupported_operation,
-          "an ACE read-write open should report unsupported_operation");
-    check(error.path() == ace_fixture, "the refusal should name the database path");
-
-    // A column the CSV reader cannot fill reports the table and column, not just a message.
-    auto database = Database::open(ace_fixture);
+    auto database = Database::open(ace_fixture, DatabaseOpenMode::read_write);
     const auto tables = database.tables();
     const auto found = std::find_if(tables.begin(), tables.end(), [](const Table& candidate) {
         return candidate.is_user_table() && candidate.name() == "Table1";
     });
     check(found != tables.end(), "the ACE fixture should hold Table1");
     Table table = *found;
+
+    std::vector<rea_jackcess::Value> row(table.columns().size(), std::monostate{});
+    const auto error = expect_error([&] { (void)table.add_row(row); },
+                                    "a row write into an ACE complex table");
+    check(error.code() == DatabaseErrorCode::unsupported_operation,
+          "an ACE complex-table write should report unsupported_operation");
+    check(error.path() == ace_fixture, "the refusal should name the database path");
     std::istringstream input;
     const auto import_error = expect_error(
         [&] { (void)rea_jackcess::import_table_csv(table, input); }, "a complex-column CSV import");

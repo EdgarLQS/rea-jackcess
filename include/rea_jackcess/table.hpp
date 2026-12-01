@@ -60,17 +60,42 @@ public:
     // Sets the stored text sort order; indexed TEXT accepts General Legacy, General, General 97,
     // and the Jackcess 5.2.0 General Legacy fallback descriptors (LCID 1049, 1055, and 1058, version 0).
     ColumnBuilder& with_text_sort_order(std::uint16_t lcid, std::int8_t version) noexcept;
+    // Declares a NUMERIC column's precision (1-28 total significant digits). Jackcess defaults to
+    // 18 when unset. Ignored for other column types.
+    ColumnBuilder& with_precision(std::uint8_t precision) noexcept;
+    // Declares a NUMERIC column's scale (0-28 fractional digits). Jackcess defaults to 0 when
+    // unset. Ignored for other column types.
+    ColumnBuilder& with_scale(std::uint8_t scale) noexcept;
+    // Marks the column as an AutoNumber. Only LONG columns support this in the current milestone;
+    // generation and counter maintenance follow Jet4/Jet4 V2000/V2003 (see Table::add_row).
+    // The optional flag (default true) sets the state.
+    ColumnBuilder& with_auto_number(bool enabled = true) noexcept;
+    // Declares a BIG_BINARY column's fixed storage length in bytes (1-65535). Ignored for other
+    // column types. BIG_BINARY values must match this length exactly.
+    ColumnBuilder& with_length(std::uint16_t length) noexcept;
     // The declared column name.
     const std::string& name() const noexcept;
     // The declared logical type.
     DataType type() const noexcept;
     // The text sort order for TEXT/MEMO columns, or nullopt when none was set.
     const std::optional<TextSortOrder>& text_sort_order() const noexcept;
+    // The declared NUMERIC precision, or nullopt when the default is used.
+    const std::optional<std::uint8_t>& precision() const noexcept;
+    // The declared NUMERIC scale, or nullopt when the default is used.
+    const std::optional<std::uint8_t>& scale() const noexcept;
+    // Whether the column is declared as an AutoNumber.
+    bool auto_number() const noexcept;
+    // The declared BIG_BINARY length, or nullopt when none was set.
+    const std::optional<std::uint16_t>& length() const noexcept;
 
 private:
     std::string name_;
     DataType type_;
     std::optional<TextSortOrder> text_sort_order_;
+    std::optional<std::uint8_t> precision_;
+    std::optional<std::uint8_t> scale_;
+    bool auto_number_ = false;
+    std::optional<std::uint16_t> length_;
 };
 
 // One column of a multi-column index definition: which column and its sort direction.
@@ -259,6 +284,11 @@ public:
     const std::string& name() const;
     const std::string& object_type() const;
     bool is_user_table() const;
+    /// Reports whether Jackcess includes this table name in its name set.
+    /// @return true when the table is reached through the catalog index and wins case-insensitive
+    /// name de-duplication in that index's traversal order.
+    /// @throws std::logic_error if this Table is moved from.
+    bool is_listed() const;
     bool is_linked() const;
     // True when MSysObjects marks the object hidden (flag 0x08).
     bool is_hidden() const;
@@ -268,9 +298,11 @@ public:
     // Overrides the database read error handler for cursors created from this Table.
     // Passing an empty handler restores the database handler.
     void set_error_handler(ErrorHandler handler);
-    // Returns the stored Jet4 property blocks, including named column and index blocks.
+    // Returns the stored Jet4 or ACE property blocks, including named column and index blocks.
     std::vector<PropertyMapInfo> property_maps() const;
-    // Writes the raw property records for a local user table.
+    // Writes the raw property records for a local user table. Saving requires a system-catalog
+    // Name index key that this library can reproduce; a collation it cannot encode raises
+    // unsupported_operation and leaves the file unchanged.
     void save_property_maps(const std::vector<PropertyMapInfo>& maps);
     // Creates a cursor that decodes one row at a time and can move forwards or backwards.
     RowCursor rows() const;
@@ -332,8 +364,10 @@ public:
     // Adds one row to an explicitly read-write database; returns its physical location.
     // Supported indexes on the table are updated in the same write.
     // Current Jet4 support covers BOOLEAN, fixed BYTE/SHORT/LONG/MONEY/SINGLE/DOUBLE/GUID and
-    // variable TEXT/BINARY/MEMO/OLE columns. A BOOLEAN is stored in the row NULL mask, so a
+    // variable TEXT/BINARY/MEMO/OLE/NUMERIC columns. A BOOLEAN is stored in the row NULL mask, so a
     // NULL boolean is written as FALSE and cannot be distinguished after reading it back.
+    // For an AutoNumber LONG column a NULL cell generates the next value and advances the stored
+    // counter; an explicit value is only honored after allow_auto_number_insert(true).
     RowId add_row(const std::vector<Value>& values);
     // Adds a batch of rows and returns their physical locations in input order.
     std::vector<RowId> add_rows(const std::vector<std::vector<Value>>& rows);
@@ -346,6 +380,54 @@ public:
 
     // Builds an index over the current rows of a writable local Jet4 table.
     void add_index(const IndexBuilder& index);
+
+    // Adds one item to a cell of a multi-value complex column on a writable local Jet4/ACE table,
+    // matching Jackcess ComplexValueForeignKey.addMultiValue: the parent row's complex column gets a
+    // foreign key (existing or newly assigned) and a flat-table row carries the item. `value` is the
+    // scalar list entry (a supported scalar Value). Throws unsupported_operation for a non-complex
+    // column, an unresolved or non-multi-value column, or a read-only/foreign-key-rejected write.
+    // @param column_name complex column (case-insensitive).
+    // @param parent_row_id the row whose cell grows.
+    // @param value the item's scalar value.
+    void add_complex_value(std::string_view column_name, RowId parent_row_id, const Value& value);
+
+    // Adds one attachment to an attachment complex column on a writable local ACE table, matching
+    // Jackcess ComplexValueForeignKey.addAttachment(byte[]): the file bytes are stored in an OLE
+    // wrapper in a flat-table row, with the file name/type recorded. The parent row's complex
+    // column gets a foreign key (existing or new). Throws unsupported_operation for a non-attachment
+    // column or a read-only handle.
+    // @param column_name attachment column (case-insensitive).
+    // @param parent_row_id the row whose cell grows.
+    // @param file_name original file name (its extension becomes FileType).
+    // @param file_data raw file bytes.
+    void add_attachment(std::string_view column_name, RowId parent_row_id, std::string file_name,
+                        std::vector<std::uint8_t> file_data);
+
+    // Appends one version to a version-history complex column on a writable local ACE table,
+    // matching Jackcess ComplexValueForeignKey.addVersion(String): the text and the current time
+    // are stored in a flat-table row and the parent row gets a foreign key.
+    // @param column_name version-history column (case-insensitive).
+    // @param parent_row_id the row whose history grows.
+    // @param text the recorded value at this revision.
+    void add_version(std::string_view column_name, RowId parent_row_id, std::string text);
+
+    // Appends one column to a writable local Jet4/ACE table definition, matching Jackcess
+    // TableUpdater.addColumn: the column definition and name are added and the table header counts
+    // are bumped. Existing rows are not rewritten, so the new column reads as NULL in them.
+    // Supported types are BOOLEAN, fixed integral/float/GUID/date, TEXT, BINARY, NUMERIC, MEMO and
+    // OLE; a MEMO/OLE column adds two usage-map rows to the table's selector page. Throws
+    // unsupported_operation for an unsupported type, a duplicate name, a MAX columns table, a
+    // table with deleted columns, a second same-type AutoNumber, or a selector page without room.
+    // @param column the new column's name and type.
+    void add_column(const ColumnBuilder& column);
+
+    // Whether explicit values may be inserted into this table's AutoNumber columns. Defaults to
+    // false, matching Jackcess: while disabled a supplied AutoNumber value is replaced by the next
+    // generated value. The setting is per database handle and is not stored in the file.
+    // @param enabled true to honor explicit AutoNumber values (advancing the counter past them).
+    void allow_auto_number_insert(bool enabled);
+    // The current explicit-insert setting for this table's AutoNumber columns.
+    bool allow_auto_number_insert() const;
 
 private:
     explicit Table(std::shared_ptr<detail::TableState> state);

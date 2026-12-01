@@ -765,6 +765,37 @@ const std::vector<LayerInfo>& Dataset::layers() const noexcept {
     return layers_;
 }
 
+void Dataset::clone_to(const std::filesystem::path& target) const {
+    if (std::filesystem::exists(target)) {
+        throw DatabaseError(DatabaseErrorCode::io_error,
+                            "PGeo clone target already exists", target);
+    }
+    std::error_code error;
+    std::filesystem::copy_file(database_.path(), target,
+                               std::filesystem::copy_options::copy_symlinks, error);
+    if (error) {
+        throw DatabaseError(DatabaseErrorCode::io_error,
+                            "Cannot copy the PGeo database to its clone: " + error.message(),
+                            target);
+    }
+    // Reopening verifies the copy parses and carries the same layers.
+    const auto copy = Dataset::open(target);
+    const auto& original_layers = layers();
+    const auto& copy_layers = copy.layers();
+    const bool same_shape = original_layers.size() == copy_layers.size();
+    const bool same_layers = same_shape && std::equal(
+        original_layers.begin(), original_layers.end(), copy_layers.begin(),
+        [](const LayerInfo& lhs, const LayerInfo& rhs) {
+            return lhs.name == rhs.name && lhs.table_name == rhs.table_name &&
+                   lhs.object_id_column == rhs.object_id_column && lhs.shape_column == rhs.shape_column;
+        });
+    if (!same_layers) {
+        std::filesystem::remove(target, error);
+        throw DatabaseError(DatabaseErrorCode::corrupted_file,
+                            "PGeo clone does not reproduce the source layer list", target);
+    }
+}
+
 LayerReader Dataset::open_layer(std::string_view name) const {
     const auto info = std::find_if(layers_.begin(), layers_.end(), [&](const auto& candidate) {
         return candidate.name == name;

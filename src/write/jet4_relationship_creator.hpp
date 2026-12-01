@@ -6,6 +6,8 @@
 #include "jet4_row_writer.hpp"
 #include "rea_jackcess/database.hpp"
 
+#include <cstdint>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -43,6 +45,38 @@ DefinitionWrite definition_with_added_jet4_index(const PageFile& file,
                                                 const LogicalIndexDefinition& index,
                                                 const PhysicalIndexDefinition* physical,
                                                 std::uint64_t next_free_page);
+
+// Where an appended column lands in the repacked definition and its fixed/variable storage.
+struct Jet4ColumnPlacement {
+    std::uint16_t column_number = 0;        // 0-based column number (the current column count).
+    std::uint16_t column_id = 0;            // New column id (max existing id + 1).
+    std::uint16_t fixed_data_offset = 0;    // Offset in the fixed data area (0 for variable columns).
+    std::uint16_t variable_table_index = 0; // Variable-table slot (0 for fixed columns).
+    std::uint16_t length = 1;               // Declared storage length in bytes.
+    std::uint8_t type_code = 0;             // Stored Jet type code.
+    std::uint8_t flags = 0;                 // 0x01 fixed, 0x02 variable, 0x04 AutoNumber.
+    std::uint8_t precision = 0;             // NUMERIC precision (0 otherwise).
+    std::uint8_t scale = 0;                 // NUMERIC scale (0 otherwise).
+    std::optional<Jet4TextSortOrder> text_sort_order; // TEXT/MEMO collation.
+    // For MEMO/OLE: the two usage-map rows (owned pages, free space) appended to the definition.
+    struct LongValueUsageMap {
+        std::uint8_t owned_row_number = 0;     // Row of the column's LVAL owned-page map.
+        std::uint32_t owned_page_number = 0;   // Page holding that row.
+        std::uint8_t free_row_number = 0;      // Row of the column's LVAL free-space map.
+        std::uint32_t free_page_number = 0;    // Page holding that row.
+    };
+    std::optional<LongValueUsageMap> long_value_usage_map;
+};
+
+// Builds the pages of a definition with one appended column. The new column block and its name are
+// inserted at the end of the column block; existing rows are not rewritten. A long-value column is
+// rejected because it would also need usage-map rows this slice does not allocate.
+DefinitionWrite definition_with_added_jet4_column(const PageFile& file,
+                                                  const ReadableTableSchema& table,
+                                                  const TableDefinition& definition,
+                                                  const Jet4ColumnPlacement& placement,
+                                                  const std::string& name,
+                                                  std::uint64_t next_free_page);
 
 // Merges a definition write into staged pages and registers appended pages in the global map.
 void stage_definition_write(const PageFile& file, Jet4StagedPages& staged, DefinitionWrite write);
