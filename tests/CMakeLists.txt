@@ -184,6 +184,12 @@ foreach(create_table_format v2000 v2003)
         COMMAND rea_jackcess_create_table_tests ${create_table_format})
 endforeach()
 
+# ACE EXT_DATE_TIME / SHORT_DATE_TIME encoding round-trips.
+add_executable(rea_jackcess_extended_date_tests extended_date_test.cpp)
+target_link_libraries(rea_jackcess_extended_date_tests PRIVATE rea_jackcess::core)
+target_include_directories(rea_jackcess_extended_date_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+add_test(NAME extended_date COMMAND rea_jackcess_extended_date_tests)
+
 # Expression evaluator (operator precedence, NULL propagation, builtin functions).
 add_executable(rea_jackcess_expression_tests expression_test.cpp)
 target_link_libraries(rea_jackcess_expression_tests PRIVATE rea_jackcess::core)

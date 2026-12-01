@@ -221,6 +221,27 @@ std::uint64_t fixed_row_data_size(const PageFile& file,
             data_size += 4;
             continue;
         }
+        // BIG_BINARY (0x11) is a fixed-width blob occupying its declared length.
+        if (column.type == 0x11) {
+            if ((column.flags & 0x01) == 0 || column.length == 0 ||
+                column.fixed_data_offset != data_size ||
+                column.fixed_data_offset + column.length > std::numeric_limits<std::uint16_t>::max()) {
+                unsupported_column_write(file, table, column,
+                                         "Big binary column has an unsupported storage layout");
+            }
+            data_size += column.length;
+            continue;
+        }
+        // EXT_DATE_TIME (0x14) is a fixed 42-byte ASCII cell.
+        if (column.type == 0x14) {
+            if ((column.flags & 0x01) == 0 || column.length != 42 ||
+                column.fixed_data_offset != data_size) {
+                unsupported_column_write(file, table, column,
+                                         "Extended date-time column has an unsupported storage layout");
+            }
+            data_size += 42;
+            continue;
+        }
         const auto* fixed_type = jet4_fixed_type(column.type);
         const auto* variable_type = jet4_variable_type(column.type);
         if ((fixed_type == nullptr) == (variable_type == nullptr)) {
@@ -424,16 +445,14 @@ void validate_local_table(const PageFile& file,
         (!table.is_user_table && !allow_catalog_table && !allow_flat_table)) {
         unsupported_table_write(file, table.name, "Rows can only be modified in local user tables");
     }
-    // Calculated, extended-date and big-binary columns are always rejected for row writes (their
-    // stored results need expression evaluation this library does not perform). Complex (0x12)
-    // columns are writable as a raw int32 foreign key or NULL; adding items to the flat table still
-    // goes through add_complex_value/add_attachment/add_version.
+    // Calculated columns are rejected for row writes (their stored results need expression
+    // evaluation this library does not perform). Complex (0x12) columns are writable as a raw int32
+    // foreign key or NULL; BIG_BINARY (0x11) as fixed-width blobs; EXT_DATE_TIME (0x14) as dates.
     (void)allow_complex;
     for (const auto& column : definition.columns) {
-        if (column.calculated || column.type == 0x11 || column.type == 0x14) {
-            unsupported_table_write(file,
-                                    table.name,
-                                    "Tables with calculated, extended-date, or big-binary columns are not writable");
+        if (column.calculated) {
+            unsupported_table_write(file, table.name,
+                                    "Tables with calculated columns are not writable");
         }
     }
     if (file.format().version == EngineVersion::jet4) {
@@ -581,6 +600,46 @@ EncodedRow encode_row(const PageFile& file,
             row[at++] = static_cast<std::uint8_t>((bits >> 8) & 0xff);
             row[at++] = static_cast<std::uint8_t>((bits >> 16) & 0xff);
             row[at++] = static_cast<std::uint8_t>((bits >> 24) & 0xff);
+            null_mask[column.column_number / 8] |= static_cast<std::uint8_t>(1u << (column.column_number % 8));
+            continue;
+        }
+        // BIG_BINARY (0x11): a fixed-width blob written verbatim.
+        if (column.type == 0x11 && (column.flags & 1) != 0) {
+            const auto& value = values[index];
+            if (std::holds_alternative<std::monostate>(value)) {
+                continue;
+            }
+            const auto* blob = std::get_if<BlobValue>(&value);
+            if (blob == nullptr || blob->bytes.size() != column.length ||
+                column.fixed_data_offset + column.length > fixed_data_size) {
+                invalid_column_value(file, table, column,
+                                     "BIG_BINARY column value must match the column length");
+            }
+            std::copy(blob->bytes.begin(), blob->bytes.end(), row.begin() + 2 + column.fixed_data_offset);
+            null_mask[column.column_number / 8] |= static_cast<std::uint8_t>(1u << (column.column_number % 8));
+            continue;
+        }
+        // EXT_DATE_TIME (0x14): a fixed 42-byte ASCII cell.
+        if (column.type == 0x14 && (column.flags & 1) != 0) {
+            const auto& value = values[index];
+            if (std::holds_alternative<std::monostate>(value)) {
+                continue;
+            }
+            const auto* date = std::get_if<DateTimeValue>(&value);
+            if (date == nullptr) {
+                invalid_column_value(file, table, column,
+                                     "EXT_DATE_TIME column value must be a DateTimeValue");
+            }
+            std::vector<std::uint8_t> encoded;
+            try {
+                encoded = encode_extended_date_time(date->iso8601);
+            } catch (const std::invalid_argument& error) {
+                invalid_column_value(file, table, column, error.what());
+            }
+            if (encoded.size() != column.length || column.fixed_data_offset + column.length > fixed_data_size) {
+                invalid_column_value(file, table, column, "EXT_DATE_TIME column length mismatch");
+            }
+            std::copy(encoded.begin(), encoded.end(), row.begin() + 2 + column.fixed_data_offset);
             null_mask[column.column_number / 8] |= static_cast<std::uint8_t>(1u << (column.column_number % 8));
             continue;
         }

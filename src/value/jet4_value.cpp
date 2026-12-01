@@ -520,6 +520,144 @@ std::optional<double> jet4_date_serial(std::string_view text, std::string* error
                            : static_cast<double>(access_days) + day_fraction;
 }
 
+namespace {
+
+// Splits an ISO-8601 "YYYY-MM-DDTHH:MM[:SS[.fffffffff]]" string into its calendar fields. Throws
+// std::invalid_argument on a malformed value.
+struct IsoFields {
+    int year, month, day, hour, minute, second;
+    std::uint64_t nanoseconds;
+};
+
+IsoFields parse_iso_fields(std::string_view text) {
+    const auto fail = [](std::string_view reason) -> std::invalid_argument {
+        return std::invalid_argument("Date value: " + std::string(reason));
+    };
+    const auto number = [&](std::size_t offset, std::size_t count) -> int {
+        int value = 0;
+        for (std::size_t i = 0; i < count; ++i) {
+            if (offset + i >= text.size() || text[offset + i] < '0' || text[offset + i] > '9') {
+                throw fail("has a non-numeric date field");
+            }
+            value = value * 10 + (text[offset + i] - '0');
+        }
+        return value;
+    };
+    if (text.size() < 16 || text[10] != 'T' || text[13] != ':') {
+        throw fail("is not an ISO date-time");
+    }
+    IsoFields fields{};
+    fields.year = number(0, 4);
+    fields.month = number(5, 2);
+    fields.day = number(8, 2);
+    fields.hour = number(11, 2);
+    fields.minute = number(14, 2);
+    fields.second = 0;
+    fields.nanoseconds = 0;
+    std::size_t offset = 16;
+    if (offset < text.size() && text[offset] == ':') {
+        fields.second = number(offset + 1, 2);
+        offset += 3;
+    }
+    if (offset < text.size() && text[offset] == '.') {
+        ++offset;
+        std::size_t digits = 0;
+        while (offset < text.size() && text[offset] >= '0' && text[offset] <= '9') {
+            if (digits >= 9) {
+                throw fail("has more than nine fraction digits");
+            }
+            fields.nanoseconds = fields.nanoseconds * 10 + static_cast<std::uint64_t>(text[offset] - '0');
+            ++digits;
+            ++offset;
+        }
+        for (; digits < 9; ++digits) {
+            fields.nanoseconds *= 10;
+        }
+    }
+    if (offset != text.size()) {
+        throw fail("has trailing characters");
+    }
+    if (fields.month < 1 || fields.month > 12 || fields.day < 1 || fields.day > 31 ||
+        fields.hour > 23 || fields.minute > 59 || fields.second > 59) {
+        throw fail("is outside valid calendar bounds");
+    }
+    return fields;
+}
+
+// Days since 1970-01-01 for a proleptic Gregorian date (Howard Hinnant's days_from_civil).
+std::int64_t days_from_civil(std::int64_t year, std::int64_t month, std::int64_t day) {
+    const std::int64_t shifted_year = year - (month <= 2 ? 1 : 0);
+    const std::int64_t era = (shifted_year >= 0 ? shifted_year : shifted_year - 399) / 400;
+    const std::int64_t year_of_era = shifted_year - era * 400;
+    const std::int64_t day_of_year = (153 * (month + (month > 2 ? -3 : 9)) + 2) / 5 + day - 1;
+    const std::int64_t day_of_era =
+        year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    return era * 146097 + day_of_era - 719468;
+}
+
+// Writes `value` as `count` zero-padded ASCII decimal digits.
+void write_decimal_digits(std::vector<std::uint8_t>& out, std::uint64_t value, int count) {
+    const auto start = out.size();
+    out.resize(start + static_cast<std::size_t>(count));
+    for (int i = count - 1; i >= 0; --i) {
+        out[start + static_cast<std::size_t>(i)] = static_cast<std::uint8_t>('0' + value % 10);
+        value /= 10;
+    }
+}
+
+}  // namespace
+
+std::optional<std::string> decode_extended_date_time(const std::vector<std::uint8_t>& bytes) {
+    return extended_datetime_text(bytes);
+}
+
+std::vector<std::uint8_t> encode_extended_date_time(std::string_view iso8601) {
+    const IsoFields fields = parse_iso_fields(iso8601);
+    constexpr std::int64_t unix_days_at_year_one = -719162;
+    constexpr std::int64_t seconds_per_day = 86400;
+    const std::int64_t unix_days = days_from_civil(fields.year, fields.month, fields.day);
+    const std::int64_t days = unix_days - unix_days_at_year_one;
+    const std::int64_t seconds_of_day =
+        static_cast<std::int64_t>(fields.hour) * 3600 + static_cast<std::int64_t>(fields.minute) * 60 +
+        fields.second;
+    const std::uint64_t centi_micro = fields.nanoseconds / 100;
+    if (days < 0) {
+        throw std::invalid_argument("Date value: is before year 1");
+    }
+    std::vector<std::uint8_t> out;
+    out.reserve(42);
+    write_decimal_digits(out, static_cast<std::uint64_t>(days), 19);
+    out.push_back(':');
+    write_decimal_digits(out, static_cast<std::uint64_t>(seconds_of_day), 12);
+    write_decimal_digits(out, centi_micro, 7);
+    out.push_back(':');
+    out.push_back('7');
+    out.push_back(0);
+    return out;
+}
+
+double encode_short_date_time_serial(std::string_view iso8601) {
+    const IsoFields fields = parse_iso_fields(iso8601);
+    constexpr std::int64_t access_epoch_days_from_unix = -25569;
+    constexpr std::int64_t seconds_per_day = 86400;
+    constexpr std::uint64_t nanoseconds_per_second = 1000000000ull;
+    const std::int64_t unix_days = days_from_civil(fields.year, fields.month, fields.day);
+    const std::int64_t access_days = unix_days - access_epoch_days_from_unix;
+    if (access_days < -657434 || access_days > 2958465) {
+        throw std::invalid_argument("Date value: is outside the Access date range");
+    }
+    const std::uint64_t day_nanoseconds =
+        (static_cast<std::uint64_t>(fields.hour) * 3600 + static_cast<std::uint64_t>(fields.minute) * 60 +
+         static_cast<std::uint64_t>(fields.second)) *
+            nanoseconds_per_second +
+        fields.nanoseconds;
+    const double day_fraction = static_cast<double>(day_nanoseconds) /
+                                (static_cast<double>(seconds_per_day) *
+                                 static_cast<double>(nanoseconds_per_second));
+    return access_days < 0 ? static_cast<double>(access_days) - day_fraction
+                           : static_cast<double>(access_days) + day_fraction;
+}
+
 std::vector<std::uint8_t> read_long_value_bytes(const PageFile& file,
                                                 const std::string& table_name,
                                                 const EncodedTableRow& row,

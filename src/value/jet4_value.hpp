@@ -62,6 +62,18 @@ Jet4Value decode_jet4_value(const PageFile& file,
                             const EncodedTableRow& row,
                             const ColumnDefinition& column);
 
+// Encodes a DateTimeValue ISO-8601 string as the 42-byte ACE EXT_DATE_TIME cell
+// ("<19 digit days since 0001-01-01>:<12 digit seconds of day><7 digit centi-microseconds>:7\0").
+// Throws std::invalid_argument when the text cannot be parsed or exceeds the field widths.
+std::vector<std::uint8_t> encode_extended_date_time(std::string_view iso8601);
+
+// Decodes a 42-byte ACE EXT_DATE_TIME cell to ISO-8601 text, or nullopt when the cell is malformed.
+std::optional<std::string> decode_extended_date_time(const std::vector<std::uint8_t>& bytes);
+
+// Encodes an ISO-8601 string as a Jet4 SHORT_DATE_TIME Access date serial (days since 1899-12-30).
+// Throws std::invalid_argument on unparseable or out-of-range text.
+double encode_short_date_time_serial(std::string_view iso8601);
+
 // Reads the decimal complex-value foreign key stored in a complex column cell, or nullopt when the
 // cell is NULL. `table_name` and `column` are used for error context.
 std::optional<std::int32_t> decode_jet4_complex_value_foreign_key(const PageFile& file,
