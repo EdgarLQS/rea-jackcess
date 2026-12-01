@@ -118,10 +118,18 @@ void test_create_ace_empty(const std::filesystem::path& path, DatabaseFormat for
 int main() {
     try {
         TemporaryDirectory directory;
+        test_create_ace(directory.file("ace-create-v2007.accdb"), DatabaseFormat::v2007,
+                        FileFormat::v2007);
+        test_create_ace(directory.file("ace-create-v2010.accdb"), DatabaseFormat::v2010,
+                        FileFormat::v2010);
         test_create_ace(directory.file("ace-create-v2016.accdb"), DatabaseFormat::v2016,
                         FileFormat::v2016);
         test_create_ace(directory.file("ace-create-v2019.accdb"), DatabaseFormat::v2019,
                         FileFormat::v2019);
+        test_create_ace_empty(directory.file("ace-empty-v2007.accdb"), DatabaseFormat::v2007,
+                              FileFormat::v2007);
+        test_create_ace_empty(directory.file("ace-empty-v2010.accdb"), DatabaseFormat::v2010,
+                              FileFormat::v2010);
         test_create_ace_empty(directory.file("ace-empty-v2016.accdb"), DatabaseFormat::v2016,
                               FileFormat::v2016);
         test_create_ace_empty(directory.file("ace-empty-v2019.accdb"), DatabaseFormat::v2019,

@@ -8,6 +8,8 @@ These binary templates are copied from the `jackcess-5.2.0` tag at commit
 |---|---|---:|---|
 | `empty-v2000.mdb` | `src/main/resources/io/github/spannm/jackcess/empty.mdb` | 98,304 bytes | `521c6f8a60f94273866367f69c772eb590fc7fcb8bc91bcb134d567b1e9b6566` |
 | `empty-v2003.mdb` | `src/main/resources/io/github/spannm/jackcess/empty2003.mdb` | 204,800 bytes | `c7dc939c0afb5706d209ea54cfd1dfc7e67996767a0ed357c0fd981b9012c955` |
+| `empty-v2007.accdb` | `src/main/resources/io/github/spannm/jackcess/empty2007.accdb` | 327,680 bytes | `9aaf29143da92577bb82623f68f4dade4283f861d59f2c8ca0994935a71f9bec` |
+| `empty-v2010.accdb` | `src/main/resources/io/github/spannm/jackcess/empty2010.accdb` | 344,064 bytes | `cb0466b1d9808710044fcb9223065c77e444bbd1e4714a8ad1a573c951f6b1bf` |
 | `empty-v2016.accdb` | `src/main/resources/io/github/spannm/jackcess/empty2016.accdb` | 364,544 bytes | `cde272fdb4b1cbf467ec58883f68b2f45ef0000cd440e85a09961dd17eea5c81` |
 | `empty-v2019.accdb` | `src/main/resources/io/github/spannm/jackcess/empty2019.accdb` | 434,176 bytes | `c20059a6924fcfe3480e1999544d59c7a9bb0b2e64648764187b26d0d90abd35` |
 

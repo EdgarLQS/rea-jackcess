@@ -75,7 +75,7 @@ void write_optional_string(const std::optional<std::string>& value) {
 int main(int argc, char* argv[]) {
     const std::string_view option = argc >= 2 ? argv[1] : "";
     if (argc == 1 || option == "--help") {
-        std::cout << "Usage: rea-jackcess [--help | --version | create <database-file> <v2000|v2003|v2016|v2019> | "
+        std::cout << "Usage: rea-jackcess [--help | --version | create <database-file> <v2000|v2003|v2007|v2010|v2016|v2019> | "
                      "inspect <database-file> | canonical <database-file> | "
                      "canonical <database-file> [--code-page <n>] | "
                      "export <database-file> <table> <csv-file> [--header] | "
@@ -94,6 +94,12 @@ int main(int argc, char* argv[]) {
             format = rea_jackcess::DatabaseFormat::v2000;
         } else if (format_option == "v2003") {
             format = rea_jackcess::DatabaseFormat::v2003;
+        } else if (format_option == "v2007") {
+            format = rea_jackcess::DatabaseFormat::v2007;
+            ace = true;
+        } else if (format_option == "v2010") {
+            format = rea_jackcess::DatabaseFormat::v2010;
+            ace = true;
         } else if (format_option == "v2016") {
             format = rea_jackcess::DatabaseFormat::v2016;
             ace = true;
@@ -110,6 +116,8 @@ int main(int argc, char* argv[]) {
             const auto file = rea_jackcess::DatabaseFile::open(database.path());
             const char* format_name = format == rea_jackcess::DatabaseFormat::v2000   ? "V2000"
                                       : format == rea_jackcess::DatabaseFormat::v2003 ? "V2003"
+                                      : format == rea_jackcess::DatabaseFormat::v2007 ? "V2007"
+                                      : format == rea_jackcess::DatabaseFormat::v2010 ? "V2010"
                                       : format == rea_jackcess::DatabaseFormat::v2016 ? "V2016"
                                                                                        : "V2019";
             std::cout << "Created empty " << (ace ? "ACE " : "Jet4 ") << format_name << " database: "

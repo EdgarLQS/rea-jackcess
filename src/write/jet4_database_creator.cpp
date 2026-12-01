@@ -125,7 +125,7 @@ StagedDatabaseFile stage_jet4_database(const std::filesystem::path& target_path,
     const auto source = jet4_template(format);
     if (source.data == nullptr || source.size == 0) {
         throw DatabaseError(DatabaseErrorCode::unsupported_operation,
-                            "Database creation supports Jet4 V2000/V2003 and ACE V2016/V2019 only",
+                            "Database creation supports Jet4 V2000/V2003 and ACE V2007/V2010/V2016/V2019",
                             target_path);
     }
 

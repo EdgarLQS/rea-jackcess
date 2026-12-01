@@ -12,6 +12,14 @@ add_test(NAME cli_create_v2003
     COMMAND rea_jackcess_cli create "${CMAKE_CURRENT_BINARY_DIR}/cli-created-v2003.mdb" v2003)
 set_tests_properties(cli_create_v2003 PROPERTIES PASS_REGULAR_EXPRESSION "Created empty Jet4 V2003")
 
+add_test(NAME cli_create_v2007
+    COMMAND rea_jackcess_cli create "${CMAKE_CURRENT_BINARY_DIR}/cli-created-v2007.accdb" v2007)
+set_tests_properties(cli_create_v2007 PROPERTIES PASS_REGULAR_EXPRESSION "Created empty ACE V2007")
+
+add_test(NAME cli_create_v2010
+    COMMAND rea_jackcess_cli create "${CMAKE_CURRENT_BINARY_DIR}/cli-created-v2010.accdb" v2010)
+set_tests_properties(cli_create_v2010 PROPERTIES PASS_REGULAR_EXPRESSION "Created empty ACE V2010")
+
 add_test(NAME cli_create_v2016
     COMMAND rea_jackcess_cli create "${CMAKE_CURRENT_BINARY_DIR}/cli-created-v2016.accdb" v2016)
 set_tests_properties(cli_create_v2016 PROPERTIES PASS_REGULAR_EXPRESSION "Created empty ACE V2016")
