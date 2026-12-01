@@ -2,11 +2,11 @@
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-`rea-jackcess` 是 Java [Jackcess](https://github.com/spannm/jackcess) 的 C++17 原生重写，对齐固定基线 Jackcess 5.2.0 的公开能力与可观察行为。发布平台为 Linux x86_64/ARM64；核心库不依赖 JVM、libmdb 或 GDAL。
+**项目已停止主动维护。** Issue、PR 和私密安全报告入口继续保留，回复、合并、安全修复和后续发布均无承诺。需要持续开发时可 fork，构建与验证流程见[贡献指南](CONTRIBUTING.md)。
 
-当前重点是**只读**：Jet3、Jet4 V2000/V2003（含 Generic Jet4）和 ACE V2007/V2010/V2016/V2019 的普通表读取，以及 ACE 复杂列、PGeo 原始载荷与 CSV 导入导出。只读路线图完成 20/21，仅剩真实 AR-10（非标记 LONG 复杂外键）未取得语料；发布承诺、已知差异与证据见[可读特性与已知差异](plan/Jackcess-C++重写/16-可读特性与已知差异.md)和[只读发布记录](plan/Jackcess-C++重写/17-只读发布记录.md)。
+`rea-jackcess` 是独立的 C++17 原生 MDB/ACCDB 库，以 Jackcess 5.2.0 为兼容基线，采用 Apache-2.0 许可证。核心库依赖 zlib，运行时无需 JVM、libmdb 或 GDAL。
 
-写入能力处于开发中：Jet4 V2000/V2003 支持建库建表、索引、行增删改、外键关系与级联、属性块和链接表；批量建表时 `MSysObjects` 数据页、系统索引及 inline→reference owned-page map 已在本机和固定 JAR 验证到 600 张表。ACE V2007/V2010/V2016/V2019 支持既有库普通表行增删改、建表、索引、关系与属性块保存，含复杂列的表可写入普通行（复杂列自动生成外键）；含计算列的表按 `Expression` 求值后写入；ACE V2016/V2019 的 `MSysObjects` 数据页、系统索引分裂与 owned-page map 转引用已在本机与固定 JAR 验证到 600 张表。Jet4/ACE 既有普通表可用 `Table::add_column` 追加列（BOOLEAN、定长数值/GUID/日期、TEXT、BINARY、NUMERIC、MEMO/OLE；旧行读为 NULL；Jackcess 5.2.0 无删除列/列类型变更，故未实现）。可用 `Database::create` 从内嵌模板从零创建 Jet4 V2000/V2003 与 ACE V2007/V2010/V2016/V2019 库；默认值与文本/数值校验规则由内建表达式求值器（运算符、`&`、IIf/Nz/UCase 等函数）在插入时求值；`Table::add_complex_value`/`add_attachment`/`add_version` 可向 ACE 多值/附件/版本历史复杂列追加项；`pgeo::Dataset::clone_to` 可字节克隆 PGeo 库。查询与表达式执行尚未实现；Jet3 写入不做（固定 Jackcess 5.2.0 JAR 拒绝 V1997 写打开，无基线可比），超出 usage map 引用槽容量的大库不做，删除列/列类型变更与复杂值更新删除无 Jackcess 5.2.0 API。写入 API 不在首期只读发布承诺内；普通表可编辑里程碑已达到 `0.2.0-edit-preview` 发布候选状态（Windows、Linux x86_64/ARM64、ASan/UBSan、Access 2024 与固定 JAR 回读均通过，尚未打 tag），路线与证据见[普通表可编辑实施计划](plan/Jackcess-C++重写/18-普通表可编辑实施计划.md)和[里程碑记录](plan/Jackcess-C++重写/19-普通表可编辑发布记录.md)；完整写入对齐另立计划。
+本文对应 `main` 代码快照 `c2021d2`。`0.1.0` 是仓内记录的首期只读版本，`0.2.0-edit-preview` 是普通表编辑里程碑候选。此快照新增的写入能力登记在 [Unreleased](CHANGELOG.md#unreleased)。已登记的 Linux x86_64/ARM64、sanitizer 和 Access 成绩按各自里程碑的范围解读，最新写入快照的外部验收见[能力矩阵](plan/Jackcess-C++重写/03-Jackcess-5.2.0能力矩阵.md#目标平台验收)。
 
 ## 快速开始
 
@@ -19,16 +19,51 @@ cmake --build build
 ./build/rea-jackcess --version
 ```
 
-安装后可供 CMake 和 pkg-config 下游使用：
+### 从 C++ 读取
 
-```sh
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr/local
-cmake --build build && cmake --install build
-```
+把以下两段分别保存为独立下游工程的 `CMakeLists.txt` 和 `main.cpp`。
 
 ```cmake
+cmake_minimum_required(VERSION 3.16)
+project(read_mdb LANGUAGES CXX)
 find_package(rea_jackcess CONFIG REQUIRED)
-target_link_libraries(my_app PRIVATE rea_jackcess::core)   # PGeo 适配器为 rea_jackcess::pgeo
+add_executable(read_mdb main.cpp)
+target_link_libraries(read_mdb PRIVATE rea_jackcess::core)
+```
+
+```cpp
+#include <rea_jackcess/database.hpp>
+#include <cstddef>
+#include <iostream>
+
+int main(int argc, char** argv) {
+    if (argc != 2) {
+        std::cerr << "Usage: read_mdb <database-file>\n";
+        return 2;
+    }
+
+    const auto db = rea_jackcess::Database::open(argv[1]);
+    for (const auto& table : db.tables()) {
+        if (!table.is_user_table()) {
+            continue;
+        }
+        auto rows = table.rows();
+        std::size_t count = 0;
+        while (rows.next()) {
+            ++count;
+        }
+        std::cout << table.name() << '\t' << count << '\n';
+    }
+}
+```
+
+从仓库根目录安装，再把 `<example-dir>` 替换为下游工程目录。安装包也提供 pkg-config 文件，PGeo 下游可链接 `rea_jackcess::pgeo`。
+
+```sh
+cmake --install build --prefix "$PWD/build/install"
+cmake -S <example-dir> -B build/consumer -DCMAKE_PREFIX_PATH="$PWD/build/install"
+cmake --build build/consumer
+./build/consumer/read_mdb test_data_only_read/test_mdb.mdb
 ```
 
 构建选项：`REA_JACKCESS_BUILD_CLI`、`REA_JACKCESS_BUILD_PGEO`、`REA_JACKCESS_INSTALL`（默认 ON）；`REA_JACKCESS_BUILD_FUZZERS` 仅 Clang，默认 OFF，见 [`fuzz/README.md`](fuzz/README.md)。
@@ -39,23 +74,33 @@ Windows 仅用于本机开发验证，不在发布平台范围内。MSYS2 UCRT64
 
 `rea-jackcess` 提供 `--help`、`--version`、`create <file> <v2000|v2003|v2007|v2010|v2016|v2019>`、`inspect <file>`、`canonical <file> [--code-page <n>]`、`export <db> <table> <csv> [--header]` 和 `import <db> <table> <csv> [--header]`。`canonical` 输出已支持 schema、索引定义和行值的 JSON，是与固定 JAR 对照的主要入口。
 
+CLI 读取示例使用仓内样本。导入会修改目标库，应先将目标库复制到工作目录，再对副本运行 `import`。
+
+```sh
+./build/rea-jackcess inspect test_data_only_read/test_mdb.mdb
+./build/rea-jackcess canonical test_data_only_read/test_mdb.mdb > build/sample.json
+```
+
 ## 能力概览
 
-| 范围 | 状态 |
-|---|---|
-| 只读 | Jet3（代码页 1252/819/28591/936/932/1251）、Jet4 V2000/V2003/Generic、ACE V2007/V2010/V2016/V2019 普通表；列/索引/关系/属性/保存查询目录；多值/附件/版本历史/unsupported 复杂值类型化读取；计算列与 `EXT_DATE_TIME` 已存结果（不求值）；CSV 导入导出；PGeo 图层/OBJECTID/属性/原始 SHAPE |
-| 写入 | Jet4 V2000/V2003 与 ACE V2007/V2010/V2016/V2019 普通表：建表、加列（含 MEMO/OLE）、单列与复合索引、行追加/更新/删除、外键关系与级联、属性块保存、字面量与表达式默认值/校验、计算列求值读写；由内嵌模板创建 Jet4 V2000/V2003 与 ACE V2007/V2010/V2016/V2019 空库；ACE 多值/附件/版本历史追加、`EXT_DATE_TIME`/`BIG_BINARY` 列、稀疏（已删列）布局；链接表登记与 ODBC 链接目录读取；编码库经 `encode_page` 读写；`pgeo::Dataset::clone_to` 字节克隆（开发中） |
-| 加密 | `DatabaseOptions::page_codec` 解码页 1 及以后，并可实现 `encode_page` 以读写编码库；无 codec 时拒绝编码/MSISAM 库 |
-| 未实现/不做 | 查询与表达式执行、GDAL 几何解码、表/索引删除；Jet3 写入不做（Jackcess 5.2.0 拒绝 V1997 写打开，无基线可比）；超出 usage map 引用槽容量的超大库不做；删除列/列类型变更、ODBC 链接创建、复杂值更新删除无 Jackcess 5.2.0 API |
+| 格式或功能 | 读取 | 写入与限制 |
+|---|---|---|
+| Jet3（Access 97） | 普通表、索引、保存查询目录，覆盖已验证的 1252/819/28591/936/932/1251 代码页 | 只读 |
+| Jet4 V2000/V2003、Generic Jet4 | 普通表、索引、关系、属性和保存查询 | V2000/V2003 建空库。既有库限受支持的表结构、键类型与排序规则，可建表、追加列、建索引、增删改行、保存属性及创建文件链接与关系。Generic Jet4 的修改证据限固定样本的行插入、删除及索引往返 |
+| ACE V2007/V2010/V2016/V2019 | 普通表、复杂值、计算列已存结果与扩展日期 | 可建空库并编辑受支持的本地表，向既有多值、附件和版本历史列追加项。复杂列结构变更、复杂值更新和删除未实现 |
+| 表达式与保存查询 | 可读查询目录并重建受支持的 SQL 文本 | 默认值、校验和计算列覆盖表达式求值子集，通用 SQL 执行未实现 |
+| 编码库 | 调用方通过 `DatabaseOptions::page_codec` 解码 | 编码写入要求 codec 实现 `encode_page`。编码算法由调用方提供 |
+| CSV | 导出普通表，复杂列导出外键 | 向支持写入的既有表导入 |
+| PGeo | 读取图层、OBJECTID、属性、可用 SRS 和原始 SHAPE 字节 | `Dataset::clone_to` 复制数据库文件，GDAL/ArcGIS 几何互操作尚未验收 |
 
-更细的 API 边界见 [`src/ARCHITECTURE.md`](src/ARCHITECTURE.md) 和公开头文件；逐项验证状态见[能力矩阵](plan/Jackcess-C++重写/03-Jackcess-5.2.0能力矩阵.md)。
+已知差异还包括真实 AR-10 样本缺失、表和索引删除、列删除与类型变更，以及超出 Usage Map 引用槽容量的超大库。具体支持条件见[能力矩阵](plan/Jackcess-C++重写/03-Jackcess-5.2.0能力矩阵.md)和[只读已知差异](plan/Jackcess-C++重写/16-可读特性与已知差异.md)。
 
 ## 仓库结构
 
 | 目录 | 职责 |
 |---|---|
 | `include/rea_jackcess/` | 对外 C++ 接口（`Database`、`Table`、`RowCursor`、`Value`、CSV、PGeo 等） |
-| `src/` | 内部实现：`api`、`format`、`page`、`catalog`、`value`、`index`、`write`、`util` |
+| `src/` | 内部实现：`api`、`format`、`page`、`catalog`、`value`、`index`、`io`、`expression`、`write`、`util` |
 | `adapters/pgeo/` | 独立 PGeo 适配层 `rea_jackcess::pgeo`，仅依赖核心公开 API |
 | `tools/cli/` | `rea-jackcess` 命令行工具 |
 | `tools/validation/` | 与固定 Jackcess 5.2.0 的对照脚本和 Java 探针 |
@@ -65,7 +110,7 @@ Windows 仅用于本机开发验证，不在发布平台范围内。MSYS2 UCRT64
 ## 文档入口
 
 - [源码架构](src/ARCHITECTURE.md)
-- [计划总览](plan/Jackcess-C++重写/README.md)
+- [历史计划与验证索引](plan/Jackcess-C++重写/README.md)
 - [能力矩阵](plan/Jackcess-C++重写/03-Jackcess-5.2.0能力矩阵.md)
 - [可读特性与已知差异](plan/Jackcess-C++重写/16-可读特性与已知差异.md)
 - [只读发布记录](plan/Jackcess-C++重写/17-只读发布记录.md)
@@ -76,4 +121,4 @@ Windows 仅用于本机开发验证，不在发布平台范围内。MSYS2 UCRT64
 
 ## 许可证与参与
 
-本项目以 [Apache License 2.0](LICENSE) 发布，并非 Jackcess 官方项目；上游归属和第三方资源见 [`NOTICE`](NOTICE)。参与方式见 [`CONTRIBUTING.md`](CONTRIBUTING.md)；安全问题请按 [`SECURITY.md`](SECURITY.md) 私下报告，不要提交公开 issue。
+本项目以 [Apache License 2.0](LICENSE) 发布，并非 Jackcess 官方项目；上游归属和第三方资源见 [`NOTICE`](NOTICE)。构建约定与 fork 指南见 [`CONTRIBUTING.md`](CONTRIBUTING.md)；安全问题请按 [`SECURITY.md`](SECURITY.md) 私下报告，不要提交公开 issue。

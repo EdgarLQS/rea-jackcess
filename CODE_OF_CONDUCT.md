@@ -30,8 +30,7 @@ permanently ban participants for behaviour that violates this code. Enforcement 
 proportionate and focused on keeping the project usable and safe.
 
 Report conduct concerns privately to the repository maintainers through GitHub. Do not use the
-public issue tracker for personal or sensitive reports. Maintainers will handle reports
-confidentially as far as practical and will avoid conflicts of interest.
+public issue tracker for personal or sensitive reports. The repository is no longer actively maintained. Reports may go unanswered.
 
 This code is inspired by the Contributor Covenant, version 2.1, available at
 https://www.contributor-covenant.org/version/2/1/code_of_conduct/.

@@ -2,14 +2,15 @@
 
 ## Supported versions
 
-Security fixes are provided for the latest `0.1.x` release. Older pre-release snapshots and
-untagged commits are not supported.
+rea-jackcess is no longer actively maintained. No version receives scheduled security
+updates. Reports may still be submitted privately. Responses and fixes are not guaranteed.
 
 ## Reporting a vulnerability
 
 Do **not** open a public issue for a suspected vulnerability.
 
-Use GitHub's private vulnerability reporting / Security Advisories for this repository. Include:
+If GitHub displays **Report a vulnerability**, use that private reporting form.
+Include:
 
 - the affected version or commit;
 - a minimal reproducer or the exact bytes needed to reproduce;
@@ -29,20 +30,7 @@ rea-jackcess parses untrusted database files. Reports are in scope when they inv
 - unintended file modification by a read-only open;
 - disclosure of data outside the requested database or linked source.
 
-The following are known limitations, not vulnerabilities, unless they cause memory corruption or a
-denial of service:
-
-- encrypted ACE databases are rejected without a `PageCodec`;
-- Jet3 text-key equality lookup is unsupported;
-- complex-value and expression evaluation writes are unsupported;
-- PGeo geometry is returned as raw bytes and is not decoded.
-
-## Response
-
-Maintainers will acknowledge a report, investigate it, and coordinate a fix and disclosure on a
-best-effort basis. Please allow time for a fix before public disclosure.
-
 ## Hardening
 
 The read path is covered by Linux x86_64/ARM64 tests, ASan/UBSan builds, and a libFuzzer target
-(`fuzz/`). Reports with new fuzz findings or regression inputs are welcome under this policy.
+(`fuzz/`). Submit new fuzz findings or regression inputs through the private channel above.

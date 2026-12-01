@@ -1,3 +1,5 @@
+This project is no longer actively maintained. Review and merge are not guaranteed.
+
 ## What changed
 
 <!-- Describe the user-visible effect and the scope of the change. -->
@@ -11,7 +13,7 @@
 - [ ] Built locally
 - [ ] Ran the relevant CTest subset (list exact command)
 - [ ] `git diff --check`
-- [ ] Updated capability matrix / roadmap / release record if a compatibility claim changed
+- [ ] Updated capability matrix and evidence record if a compatibility claim changed
 
 Commands and results:
 

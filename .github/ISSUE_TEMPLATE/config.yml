@@ -2,7 +2,7 @@ blank_issues_enabled: false
 contact_links:
   - name: Security vulnerability
     url: https://github.com/EdgarLQS/rea-jackcess/security/advisories/new
-    about: Report suspected vulnerabilities privately; do not open a public issue.
+    about: Use private reporting if available. See SECURITY.md for the reporting policy.
   - name: Documentation and limitations
-    url: https://github.com/EdgarLQS/rea-jackcess/blob/read-only-v2/plan/Jackcess-C++重写/16-可读特性与已知差异.md
+    url: https://github.com/EdgarLQS/rea-jackcess/blob/main/README.md
     about: Check the known limitations before reporting a compatibility gap.

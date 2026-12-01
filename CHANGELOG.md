@@ -5,6 +5,23 @@ for public API changes; pre-1.0 releases may still change the API between minor 
 
 ## Unreleased
 
+Source snapshot `c2021d2` includes the `0.2.0-edit-preview` ordinary-table editing
+milestone and the following later changes. The preview remains a milestone candidate.
+
+- Create ACE V2007/V2010/V2016/V2019 databases from pinned templates. Edit supported Jet4 and
+  ACE tables, append columns, and maintain supported indexes, relationships and property maps.
+- Extend Jet4 and ACE system catalogs as pages fill, and merge multi-level Jet4 index nodes
+  after deletions. The fixed JAR checks cover 600 tables in Jet4 V2000/V2003 and ACE V2016/V2019.
+- Evaluate a subset of default, validation and calculated-column expressions. Append items to
+  existing ACE multi-value, attachment and version-history columns.
+- Support writing encoded pages through a caller-supplied `PageCodec::encode_page`.
+- Copy existing PGeo files with `Dataset::clone_to`. GDAL and ArcGIS geometry interoperability
+  remain unverified for this operation.
+
+See the [editing milestone record](plan/Jackcess-C++重写/19-普通表可编辑发布记录.md)
+and the [write alignment record](plan/Jackcess-C++重写/21-完整写入对齐路线图.md)
+for the evidence and remaining gaps.
+
 ## 0.1.0 - 2026-11-28
 
 First scoped read-only release.

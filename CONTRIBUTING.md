@@ -1,12 +1,11 @@
 # Contributing
 
-Thanks for helping improve rea-jackcess.
+rea-jackcess is no longer actively maintained. Issues, pull requests, and private security
+reports remain open for submissions. Responses, reviews, merges, fixes, and releases are
+not guaranteed. Fork the repository if you need to maintain or distribute changes.
 
-## Scope
-
-The current release line is a **read-only** MDB/ACCDB reader. Do not introduce new write features
-unless they are part of an explicitly reviewed work package. Changes to the fixed Jackcess 5.2.0
-baseline require a documented difference review and updated regression evidence.
+The compatibility baseline is Jackcess 5.2.0. Describe any change to that baseline and attach
+updated regression evidence.
 
 ## Before you start
 
@@ -48,8 +47,8 @@ reports it as skipped. Do not weaken a test to hide a missing sample.
 - Do not commit new binary databases (`.mdb`, `.accdb`).
 - Generate fixtures with the generators under `tools/validation/` into the build directory; the
   default is `build/fixtures` (`REA_JACKCESS_FIXTURE_DIR`).
-- The only tracked real sample is `test_data_only_read/test_mdb.mdb`. Do not replace it or add
-  similar samples without maintainer approval and a licensing/privacy review.
+- The tracked real sample is `test_data_only_read/test_mdb.mdb`. Keep it unchanged so the
+  hash-pinned regression remains reproducible. Document licensing and provenance for any external corpus.
 - Keep downloaded validation corpora out of git; record source, license and SHA-256 in
   `test_data_only_read/README.md`.
 
@@ -58,8 +57,7 @@ reports it as skipped. Do not weaken a test to hide a missing sample.
 - Every behaviour change needs a regression test unless the change is documentation-only.
 - Record which capabilities are verified, partially verified, or unverified. A synthetic test or a
   single sample does not establish general format compatibility.
-- If you change a reported compatibility result, update the corresponding matrix, roadmap and release
-  record under `plan/Jackcess-C++重写/`.
+- If you change a reported compatibility result, update the corresponding matrix and evidence record under `plan/Jackcess-C++重写/`.
 
 ## Pull requests
 

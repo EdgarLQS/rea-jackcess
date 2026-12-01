@@ -1,8 +1,11 @@
 name: Feature request
-description: Propose a read-only capability or compatibility improvement
+description: Propose a capability or compatibility improvement
 title: "[feature] "
 labels: ["enhancement"]
 body:
+  - type: markdown
+    attributes:
+      value: This project is no longer actively maintained. Proposals may go unanswered.
   - type: input
     id: jackcess
     attributes:
@@ -12,7 +15,7 @@ body:
     id: usecase
     attributes:
       label: Use case
-      description: What are you trying to read, and why is the current limitation blocking you?
+      description: What are you trying to do, and why is the current limitation blocking you?
     validations:
       required: true
   - type: textarea
@@ -20,11 +23,3 @@ body:
     attributes:
       label: Available samples or evidence
       description: Describe sample provenance and licensing. Do not attach licensed or private databases without permission.
-  - type: checkboxes
-    id: scope
-    attributes:
-      label: Scope
-      options:
-        - label: This request is for read-only behaviour.
-          required: true
-        - label: I understand that write support, expression evaluation, geometry decoding and sample cloning are outside the current read-only scope.

@@ -1,11 +1,12 @@
 name: Bug report
-description: Report a reproducible read/parse defect
+description: Report a reproducible database compatibility or behaviour defect
 title: "[bug] "
 labels: ["bug"]
 body:
   - type: markdown
     attributes:
       value: |
+        This project is no longer actively maintained. Reports may go unanswered.
         Do not report suspected security vulnerabilities here. Follow SECURITY.md instead.
   - type: input
     id: version
