@@ -1205,7 +1205,9 @@ void create_jet4_table(const std::filesystem::path& path,
         global_bitmap_pages = mark_global_pages_allocated(file, global_updates, allocated_pages);
     }
 
-    PageFileWriter writer = PageFileWriter::open(path, undo);
+    // Re-read the codec from a fresh handle: the staging PageFile above is already closed.
+    const PageFile codec_source = PageFile::open(path);
+    PageFileWriter writer = PageFileWriter::open(path, undo, codec_source.page_codec());
     if (writer.page_count() != expected_page_count) {
         throw DatabaseError(DatabaseErrorCode::io_error,
                             "Database page count changed while creating a table",

@@ -119,7 +119,8 @@ void write_pages_and_refresh(Jet4WriteContext& context,
     PageWriteUndo undo(file.path(), file.page_count(), file.format().page_size);
     try {
         {
-            auto writer = PageFileWriter::open(file.path(), context.undo ? context.undo : &undo);
+            auto writer = PageFileWriter::open(file.path(), context.undo ? context.undo : &undo,
+                                               context.file.page_codec());
             if (writer.page_count() != file.page_count()) {
                 throw_table_error(DatabaseErrorCode::io_error,
                                   file,

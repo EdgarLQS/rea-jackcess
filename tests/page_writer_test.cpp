@@ -166,12 +166,47 @@ void test_unsupported_formats(const TemporaryDirectory& directory) {
 
 }
 
+// A codec-bearing writer encodes pages 1 and above but never page zero.
+class XorCodec final : public rea_jackcess::PageCodec {
+public:
+    void decode_page(std::uint8_t*, std::size_t, std::uint64_t) override {}
+    void encode_page(std::uint8_t* page, std::size_t size, std::uint64_t page_number) override {
+        ++calls;
+        if (page_number == 0) {
+            ++zero_calls;
+        }
+        for (std::size_t i = 0; i < size; ++i) {
+            page[i] ^= 0x5a;
+        }
+    }
+    int calls = 0;
+    int zero_calls = 0;
+};
+
+void test_encoded_writes(const TemporaryDirectory& directory) {
+    using rea_jackcess::detail::PageFileWriter;
+    const auto path = directory.file("encoded.mdb");
+    write_database_header(path, 1, 4096);
+    auto codec = std::make_shared<XorCodec>();
+    auto writer = PageFileWriter::open(path, nullptr, codec);
+    std::vector<std::uint8_t> replacement(4096, 0xa5);
+    writer.write_page(1, replacement);
+    writer.flush();
+    check(codec->calls == 1 && codec->zero_calls == 0, "writer did not encode exactly the non-zero page");
+    // Reading the raw file shows the encoded byte, not the plaintext one.
+    auto file = rea_jackcess::DatabaseFile::open(path);
+    check(file.read_page(1)[0] == static_cast<std::uint8_t>(0xa5 ^ 0x5a),
+          "the page was not encoded on disk");
+    // Page zero is written raw (no codec call), which the header test relies on.
+}
+
 int main() {
     try {
         TemporaryDirectory directory;
         test_existing_and_appended_pages(directory);
         test_rollback_across_writers(directory);
         test_unsupported_formats(directory);
+        test_encoded_writes(directory);
         std::cout << "page writer tests passed\n";
         return 0;
     } catch (const std::exception& error) {

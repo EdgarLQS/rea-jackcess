@@ -45,7 +45,7 @@ Windows 仅用于本机开发验证，不在发布平台范围内。MSYS2 UCRT64
 |---|---|
 | 只读 | Jet3（代码页 1252/819/28591/936/932/1251）、Jet4 V2000/V2003/Generic、ACE V2007/V2010/V2016/V2019 普通表；列/索引/关系/属性/保存查询目录；多值/附件/版本历史/unsupported 复杂值类型化读取；计算列与 `EXT_DATE_TIME` 已存结果（不求值）；CSV 导入导出；PGeo 图层/OBJECTID/属性/原始 SHAPE |
 | 写入 | Jet4 V2000/V2003 与 ACE V2007/V2010/V2016/V2019 普通表：建表、加列、单列与复合索引、行追加/更新/删除、外键关系与级联、属性块保存；Jet4 与 ACE 另有空库创建（Jet4 V2000/V2003、ACE V2016/V2019）和链接表登记；ACE 复杂/计算/扩展日期/BIG_BINARY 表整表拒绝；开发中 |
-| 加密 | `DatabaseOptions::page_codec` 只读解码页 1 及以后；无 codec 时以 `unsupported_operation` 拒绝编码/MSISAM 库，读写打开编码库同样拒绝 |
+| 加密 | `DatabaseOptions::page_codec` 解码页 1 及以后，并可实现 `encode_page` 以读写编码库；无 codec 时拒绝编码/MSISAM 库 |
 | 未实现 | Jet3 写入、ACE 复杂列写入、ACE 结构变更、查询与表达式执行、加密页写入、ODBC 直连、GDAL 几何解码、表/索引删除 |
 
 更细的 API 边界见 [`src/ARCHITECTURE.md`](src/ARCHITECTURE.md) 和公开头文件；逐项验证状态见[能力矩阵](plan/Jackcess-C++重写/03-Jackcess-5.2.0能力矩阵.md)。

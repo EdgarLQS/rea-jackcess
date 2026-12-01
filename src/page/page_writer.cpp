@@ -70,14 +70,17 @@ PageFileWriter::PageFileWriter(std::filesystem::path path,
                                std::fstream stream,
                                FormatInfo format,
                                std::uint64_t page_count,
-                               PageWriteUndo* undo)
+                               PageWriteUndo* undo,
+                               std::shared_ptr<PageCodec> codec)
     : path_(std::move(path)),
       stream_(std::move(stream)),
       format_(format),
       page_count_(page_count),
-      undo_(undo) {}
+      undo_(undo),
+      codec_(std::move(codec)) {}
 
-PageFileWriter PageFileWriter::open(const std::filesystem::path& path, PageWriteUndo* undo) {
+PageFileWriter PageFileWriter::open(const std::filesystem::path& path, PageWriteUndo* undo,
+                                    std::shared_ptr<PageCodec> codec) {
     std::error_code filesystem_error;
     const std::uint64_t file_size = std::filesystem::file_size(path, filesystem_error);
     if (filesystem_error) {
@@ -117,7 +120,7 @@ PageFileWriter PageFileWriter::open(const std::filesystem::path& path, PageWrite
                  undo->original_page_count_ > page_count)) {
         throw std::invalid_argument("Page undo does not match the database");
     }
-    return PageFileWriter(path, std::move(stream), format, page_count, undo);
+    return PageFileWriter(path, std::move(stream), format, page_count, undo, std::move(codec));
 }
 
 const std::filesystem::path& PageFileWriter::path() const noexcept {
@@ -131,6 +134,12 @@ const FormatInfo& PageFileWriter::format() const noexcept {
 std::uint64_t PageFileWriter::page_count() const {
     std::scoped_lock lock(mutex_);
     return page_count_;
+}
+
+void PageFileWriter::prepare_page(std::vector<std::uint8_t>& page, std::uint64_t page_number) const {
+    if (codec_ && page_number != 0) {
+        codec_->encode_page(page.data(), page.size(), page_number);
+    }
 }
 
 void PageFileWriter::write_page(std::uint64_t page_number, const std::vector<std::uint8_t>& page) {
@@ -181,7 +190,11 @@ void PageFileWriter::write_page(std::uint64_t page_number, const std::vector<std
     if (!stream_) {
         fail_io("Cannot seek to database page for writing", page_number);
     }
-    stream_.write(reinterpret_cast<const char*>(page.data()), static_cast<std::streamsize>(page.size()));
+    {
+        std::vector<std::uint8_t> encoded = page;
+        prepare_page(encoded, page_number);
+        stream_.write(reinterpret_cast<const char*>(encoded.data()), static_cast<std::streamsize>(encoded.size()));
+    }
     if (!stream_) {
         fail_io("Cannot write database page", page_number);
     }
@@ -216,7 +229,11 @@ std::uint64_t PageFileWriter::append_page(const std::vector<std::uint8_t>& page)
         undo_->journal_->record_append();
         undo_->appended_ = true;
     }
-    stream_.write(reinterpret_cast<const char*>(page.data()), static_cast<std::streamsize>(page.size()));
+    {
+        std::vector<std::uint8_t> encoded = page;
+        prepare_page(encoded, page_number);
+        stream_.write(reinterpret_cast<const char*>(encoded.data()), static_cast<std::streamsize>(encoded.size()));
+    }
     if (!stream_) {
         fail_io("Cannot append database page", page_number);
     }

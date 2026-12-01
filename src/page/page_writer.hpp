@@ -1,6 +1,7 @@
 #pragma once
 
 #include "rea_jackcess/database_file.hpp"
+#include "rea_jackcess/page_codec.hpp"
 
 #include "write_journal.hpp"
 
@@ -44,7 +45,8 @@ private:
 class PageFileWriter {
 public:
     // Opens `path` for writing; when `undo` is given, every overwrite records its before-image.
-    static PageFileWriter open(const std::filesystem::path& path, PageWriteUndo* undo = nullptr);
+    static PageFileWriter open(const std::filesystem::path& path, PageWriteUndo* undo = nullptr,
+                               std::shared_ptr<PageCodec> codec = nullptr);
 
     PageFileWriter(const PageFileWriter&) = delete;
     PageFileWriter& operator=(const PageFileWriter&) = delete;
@@ -58,6 +60,8 @@ public:
     // Current page count of the file.
     std::uint64_t page_count() const;
 
+    // Encodes `page` through the codec (page zero is never encoded) into `out`.
+    void prepare_page(std::vector<std::uint8_t>& page, std::uint64_t page_number) const;
     // Overwrites an existing page; `page` must be exactly one page long.
     void write_page(std::uint64_t page_number, const std::vector<std::uint8_t>& page);
     // Appends `page` at the end of the file and returns its new page number.
@@ -70,7 +74,8 @@ private:
                    std::fstream stream,
                    FormatInfo format,
                    std::uint64_t page_count,
-                   PageWriteUndo* undo);
+                   PageWriteUndo* undo,
+                   std::shared_ptr<PageCodec> codec);
 
     // Throws when a prior write failed and left the handle in an unusable state.
     void ensure_usable() const;
@@ -81,6 +86,7 @@ private:
     FormatInfo format_;            // Page size and format.
     std::uint64_t page_count_;     // Current page count.
     PageWriteUndo* undo_;          // Optional before-image recorder.
+    std::shared_ptr<PageCodec> codec_; // Encodes pages written to an encoded database, if any.
     mutable std::mutex mutex_;     // Serializes writes within this handle.
     bool unusable_ = false;        // Set after an unrecoverable write failure.
 };

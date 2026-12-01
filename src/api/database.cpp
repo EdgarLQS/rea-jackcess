@@ -2067,9 +2067,9 @@ Database Database::open(const std::filesystem::path& path, DatabaseOpenMode mode
     }
     auto file = detail::PageFile::open(path);
     file.require_decodable();
-    if (mode == DatabaseOpenMode::read_write && file.encoded()) {
+    if (mode == DatabaseOpenMode::read_write && file.encoded() && !file.has_codec()) {
         throw DatabaseError(DatabaseErrorCode::unsupported_operation,
-                            "Read-write access to an encoded database is not supported",
+                            "Read-write access to an encoded database requires a page codec that can encode",
                             path);
     }
     auto schema = detail::read_table_schema_catalog(file);
