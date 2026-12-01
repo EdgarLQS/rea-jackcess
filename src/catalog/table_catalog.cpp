@@ -159,10 +159,12 @@ TableSchemaCatalog read_table_schema_catalog(const PageFile& file) {
                         auto defaults = property("DefaultValue");
                         auto rules = property("ValidationRule");
                         auto messages = property("ValidationText");
+                        auto expressions = property("Expression");
                         for (std::size_t index = 0; index < definition.columns.size(); ++index) {
                             definition.columns[index].nullable = nullable[index];
                             if (definition.columns[index].calculated) {
                                 definition.columns[index].calculated_result_type = calculated_result_types[index];
+                                definition.columns[index].calculated_expression = std::move(expressions[index]);
                             }
                             definition.columns[index].default_expression = std::move(defaults[index]);
                             definition.columns[index].validation_rule = std::move(rules[index]);

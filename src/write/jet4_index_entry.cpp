@@ -5,8 +5,8 @@
 
 #include "../index/jet4_text_key.hpp"
 #include "../page/page_types.hpp"
-#include "../value/text_codec.hpp"
 #include "../value/jet4_value.hpp"
+#include "../value/text_codec.hpp"
 
 #include <algorithm>
 #include <array>
@@ -40,6 +40,7 @@ constexpr std::uint8_t byte_type = 0x02;
 constexpr std::uint8_t short_type = 0x03;
 constexpr std::uint8_t long_type = 0x04;
 constexpr std::uint8_t complex_type = 0x12;
+constexpr std::uint8_t extended_date_type = 0x14;
 constexpr std::uint8_t money_type = 0x05;
 constexpr std::uint8_t float_type = 0x06;
 constexpr std::uint8_t double_type = 0x07;
@@ -1194,6 +1195,7 @@ bool jet4_index_key_type_supported(std::uint8_t type_code) noexcept {
         case jet4_binary_type_code:
         case guid_type:
         case complex_type:  // ACE complex columns index their int32 foreign key.
+        case extended_date_type:
             return true;
         default:
             return false;
@@ -1427,6 +1429,32 @@ std::vector<std::uint8_t> encode_jet4_index_key(const ColumnDefinition& column,
                                                 bool descending) {
     if (!jet4_index_key_supported(column)) {
         throw std::invalid_argument("Unsupported Jet4 index key column type or text sort order");
+    }
+    // EXT_DATE_TIME keys: the 42-byte ASCII cell split into 8-byte blocks separated by TAB, then
+    // the last two data bytes and the 7-byte trailer (all bytes flipped for descending).
+    if (column.type == extended_date_type) {
+        if (std::holds_alternative<std::monostate>(value)) {
+            return {static_cast<std::uint8_t>(descending ? 0xff : 0x00)};
+        }
+        const auto* date = std::get_if<DateTimeValue>(&value);
+        if (date == nullptr) {
+            throw std::invalid_argument("EXT_DATE_TIME index key requires a DateTimeValue");
+        }
+        std::vector<std::uint8_t> bytes = encode_extended_date_time(date->iso8601);
+        const std::array<std::uint8_t, 7> trailer{0, 0, 0, 0, 0, 0, 2};
+        std::vector<std::uint8_t> key;
+        if (descending) {
+            for (auto& b : bytes) b = static_cast<std::uint8_t>(~b);
+        }
+        for (int block = 0; block < 5; ++block) {
+            key.insert(key.end(), bytes.begin() + block * 8, bytes.begin() + block * 8 + 8);
+            key.push_back(0x09);
+        }
+        key.insert(key.end(), bytes.begin() + 40, bytes.begin() + 42);
+        for (std::uint8_t b : trailer) {
+            key.push_back(descending ? static_cast<std::uint8_t>(~b) : b);
+        }
+        return key;
     }
     if (column.type == text_type || column.type == memo_type) {
         if (std::holds_alternative<std::monostate>(value)) {

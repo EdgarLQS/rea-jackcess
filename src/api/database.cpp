@@ -1657,6 +1657,7 @@ void Table::save_property_maps(const std::vector<PropertyMapInfo>& maps) {
     auto defaults = property("DefaultValue");
     auto rules = property("ValidationRule");
     auto messages = property("ValidationText");
+    auto expressions = property("Expression");
     const auto table_validation_rule = detail::read_text_property(
         database.file, table.name, table.definition_page_number, 0, bytes, "ValidationRule");
     const auto table_validation_text = detail::read_text_property(
@@ -1667,6 +1668,9 @@ void Table::save_property_maps(const std::vector<PropertyMapInfo>& maps) {
         table.definition.columns[i].default_expression = std::move(defaults[i]);
         table.definition.columns[i].validation_rule = std::move(rules[i]);
         table.definition.columns[i].validation_text = std::move(messages[i]);
+        if (table.definition.columns[i].calculated) {
+            table.definition.columns[i].calculated_expression = std::move(expressions[i]);
+        }
         database.columns[state.schema_index][i].nullable = nullable[i];
     }
     table.definition.table_validation_rule = table_validation_rule;

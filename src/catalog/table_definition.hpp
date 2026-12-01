@@ -40,6 +40,7 @@ struct ColumnDefinition {
     bool calculated = false;                                     // True for a calculated column.
     bool complex_value_foreign_key = false;                      // True for a flat-table complex FK column.
     std::optional<std::uint8_t> calculated_result_type;          // Result type code of a calculated column.
+    std::optional<std::string> calculated_expression;            // Expression text of a calculated column.
 };
 
 // One key column of a physical index, with its sort direction.

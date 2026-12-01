@@ -415,6 +415,7 @@ TableDefinition read_current_table_definition(const PageFile& file,
         column.default_expression = cached_column.default_expression;
         column.validation_rule = cached_column.validation_rule;
         column.validation_text = cached_column.validation_text;
+        column.calculated_expression = cached_column.calculated_expression;
     }
     definition.table_validation_rule = cached_definition.table_validation_rule;
     definition.table_validation_text = cached_definition.table_validation_text;
@@ -438,12 +439,8 @@ void validate_local_table(const PageFile& file,
     // evaluation this library does not perform). Complex (0x12) columns are writable as a raw int32
     // foreign key or NULL; BIG_BINARY (0x11) as variable binary; EXT_DATE_TIME (0x14) as dates.
     (void)allow_complex;
-    for (const auto& column : definition.columns) {
-        if (column.calculated) {
-            unsupported_table_write(file, table.name,
-                                    "Tables with calculated columns are not writable");
-        }
-    }
+    // Calculated columns are evaluated from their Expression (when present); columns whose
+    // expression could not be read are left NULL rather than rejected.
     if (file.format().version == EngineVersion::jet4) {
         const TableDefinition system_definition = read_table_definition(file, 2);
         const auto objects = read_system_catalog_objects(file, system_definition, std::string_view{"MSysDb"});
@@ -613,6 +610,21 @@ EncodedRow encode_row(const PageFile& file,
                 invalid_column_value(file, table, column, "EXT_DATE_TIME column length mismatch");
             }
             std::copy(encoded.begin(), encoded.end(), row.begin() + 2 + column.fixed_data_offset);
+            null_mask[column.column_number / 8] |= static_cast<std::uint8_t>(1u << (column.column_number % 8));
+            continue;
+        }
+        // A calculated column stores its pre-encoded cell as a BlobValue in the variable slot.
+        if (column.calculated && (column.flags & 0x01) == 0) {
+            const auto& value = values[index];
+            if (std::holds_alternative<std::monostate>(value)) {
+                continue;
+            }
+            const auto* blob = std::get_if<BlobValue>(&value);
+            if (blob == nullptr || column.variable_table_index >= variable_values.size()) {
+                invalid_column_value(file, table, column, "Calculated column value is not pre-encoded");
+            }
+            variable_columns[column.variable_table_index] = &column;
+            variable_values[column.variable_table_index] = blob->bytes;
             null_mask[column.column_number / 8] |= static_cast<std::uint8_t>(1u << (column.column_number % 8));
             continue;
         }
@@ -2492,6 +2504,74 @@ Value expression_to_text_column(const PageFile& file, const ReadableTableSchema&
     return text;
 }
 
+// Encodes a scalar result value as the raw stored bytes for a Jet type code (little-endian). This
+// covers the fixed numeric/boolean/GUID results a calculated column commonly produces.
+std::vector<std::uint8_t> encode_scalar_storage(std::uint8_t type_code, const Value& value) {
+    std::vector<std::uint8_t> out;
+    const auto put = [&](std::uint64_t v, std::size_t n) {
+        out.resize(n);
+        for (std::size_t i = 0; i < n; ++i) out[i] = static_cast<std::uint8_t>((v >> (8 * i)) & 0xff);
+    };
+    if (type_code == 0x01) {  // stored in the null mask by the reader; emit nothing
+        return {};
+    }
+    switch (type_code) {
+        case 0x02: if (auto* v = std::get_if<std::int8_t>(&value)) { put(static_cast<std::uint8_t>(*v), 1); return out; } break;
+        case 0x03: if (auto* v = std::get_if<std::int16_t>(&value)) { put(static_cast<std::uint16_t>(*v), 2); return out; } break;
+        case 0x04: if (auto* v = std::get_if<std::int32_t>(&value)) { put(static_cast<std::uint32_t>(*v), 4); return out; } break;
+        case 0x06: if (auto* v = std::get_if<float>(&value)) { std::uint32_t b; std::memcpy(&b, v, 4); put(b, 4); return out; } break;
+        case 0x07: if (auto* v = std::get_if<double>(&value)) { std::uint64_t b; std::memcpy(&b, v, 8); put(b, 8); return out; } break;
+        default: break;
+    }
+    throw std::invalid_argument("Calculated column result type is not supported for storage");
+}
+
+// Evaluates a calculated column's expression against the row and encodes the stored cell, matching
+// the layout the reader decodes with unwrap_calculated_value: 16 zero bytes, the payload length
+// (u32) at offset 16, 4 zero bytes, then the result payload for the calculated result type.
+std::vector<std::uint8_t> encode_calculated_cell(const PageFile& file,
+                                                 const ReadableTableSchema& table,
+                                                 const ColumnDefinition& column,
+                                                 const std::vector<Value>& row) {
+    const auto same_name = [](std::string_view a, std::string_view b) {
+        return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](char x, char y) {
+            return std::tolower(static_cast<unsigned char>(x)) == std::tolower(static_cast<unsigned char>(y));
+        });
+    };
+    const auto resolve = [&](std::string_view name) -> Value {
+        for (std::size_t c = 0; c < table.definition.columns.size() && c < row.size(); ++c) {
+            if (same_name(table.definition.columns[c].name, name)) {
+                return row[c];
+            }
+        }
+        return std::monostate{};
+    };
+    const Value result = evaluate_expression(*column.calculated_expression, resolve, current_iso8601());
+    const std::uint8_t result_type = column.calculated_result_type.value_or(column.type);
+    std::vector<std::uint8_t> payload;
+    if (auto* text = std::get_if<std::string>(&result)) {
+        payload = encode_utf8_text(file, table, column, *text, text->size(), "Calculated text value");
+    } else if (auto* memo = std::get_if<MemoValue>(&result)) {
+        payload = encode_memo_text(file, table, column, memo->text);
+    } else if (auto* date = std::get_if<DateTimeValue>(&result)) {
+        if (result_type == 0x14) {
+            payload = encode_extended_date_time(date->iso8601);
+        } else {
+            const double serial = encode_date_serial(file, table, column, date->iso8601);
+            payload.resize(8);
+            std::memcpy(payload.data(), &serial, 8);
+        }
+    } else if (std::holds_alternative<std::monostate>(result)) {
+        payload.clear();
+    } else {
+        payload = encode_scalar_storage(result_type, result);
+    }
+    std::vector<std::uint8_t> cell(20, 0);
+    write_u32(cell, 16, static_cast<std::uint32_t>(payload.size()));
+    cell.insert(cell.end(), payload.begin(), payload.end());
+    return cell;
+}
+
 Value evaluate_column_default(const PageFile& file, const ReadableTableSchema& table,
                               const ColumnDefinition& column) {
     auto expression = trim_expression(*column.default_expression);
@@ -3275,6 +3355,9 @@ std::vector<RowId> append_rows_impl(Jet4WriteContext& context,
                                     table.name,
                                     "Row insertion currently requires the table usage maps to share one declaration page");
         }
+        const bool has_calculated = !allow_catalog_table &&
+            std::any_of(definition.columns.begin(), definition.columns.end(),
+                        [](const auto& column) { return column.calculated && column.calculated_expression; });
         const bool has_defaults = !allow_catalog_table &&
             std::any_of(definition.columns.begin(), definition.columns.end(),
                         [](const auto& column) { return column.default_expression.has_value(); });
@@ -3310,7 +3393,7 @@ std::vector<RowId> append_rows_impl(Jet4WriteContext& context,
             next_complex_number = static_cast<std::int32_t>(read_u32(definition_header, next_complex_number_offset));
         }
         std::optional<std::vector<std::vector<Value>>> resolved_rows;
-        if (has_defaults || has_validators || !auto_number_columns.empty() || !complex_columns.empty()) {
+        if (has_defaults || has_validators || has_calculated || !auto_number_columns.empty() || !complex_columns.empty()) {
             resolved_rows = input_rows;
             for (auto& row : *resolved_rows) {
                 if (row.size() > definition.columns.size()) {
@@ -3355,6 +3438,13 @@ std::vector<RowId> append_rows_impl(Jet4WriteContext& context,
                         }
                         ++next_complex_number;
                         row[complex_column] = next_complex_number;
+                    }
+                }
+                if (has_calculated) {
+                    for (std::size_t i = 0; i < definition.columns.size(); ++i) {
+                        if (definition.columns[i].calculated && definition.columns[i].calculated_expression) {
+                            row[i] = BlobValue{encode_calculated_cell(file, table, definition.columns[i], row)};
+                        }
                     }
                 }
                 if (has_validators) {
