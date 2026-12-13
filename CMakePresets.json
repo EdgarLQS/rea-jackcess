@@ -1,0 +1,97 @@
+{
+  "version": 3,
+  "configurePresets": [
+    {
+      "name": "dev",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug"
+      },
+      "binaryDir": "${sourceDir}/build/${presetName}"
+    },
+    {
+      "name": "release",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release"
+      },
+      "inherits": "dev"
+    },
+    {
+      "name": "asan",
+      "cacheVariables": {
+        "CMAKE_CXX_FLAGS": "-fsanitize=address,undefined -fno-omit-frame-pointer"
+      },
+      "inherits": "dev"
+    },
+    {
+      "name": "core-only",
+      "cacheVariables": {
+        "REA_JACKCESS_BUILD_CLI": "OFF",
+        "REA_JACKCESS_BUILD_PGEO": "OFF",
+        "BUILD_TESTING": "OFF"
+      },
+      "inherits": "dev"
+    },
+    {
+      "name": "full",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "BUILD_TESTING": "ON",
+        "REA_JACKCESS_BUILD_CLI": "ON",
+        "REA_JACKCESS_BUILD_PGEO": "ON"
+      },
+      "inherits": "dev"
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "dev",
+      "configurePreset": "dev"
+    },
+    {
+      "name": "release",
+      "configurePreset": "release"
+    },
+    {
+      "name": "asan",
+      "configurePreset": "asan"
+    },
+    {
+      "name": "core-only",
+      "configurePreset": "core-only"
+    },
+    {
+      "name": "full",
+      "configurePreset": "full"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "dev",
+      "configurePreset": "dev",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "release",
+      "configurePreset": "release",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "asan",
+      "configurePreset": "asan",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "full",
+      "configurePreset": "full",
+      "output": {
+        "outputOnFailure": true
+      }
+    }
+  ]
+}

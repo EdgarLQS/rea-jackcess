@@ -1,0 +1,13 @@
+#include "write/jet4_template_data.hpp"
+
+namespace rea_jackcess::detail {
+namespace {
+@template_arrays@}
+
+Jet4TemplateView jet4_template(DatabaseFormat format) noexcept {
+    switch (format) {
+@template_cases@    }
+    return {nullptr, 0};
+}
+
+}

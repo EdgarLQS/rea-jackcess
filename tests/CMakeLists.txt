@@ -1,32 +1,34 @@
-add_test(NAME cli_help COMMAND rea_jackcess_cli --help)
-set_tests_properties(cli_help PROPERTIES PASS_REGULAR_EXPRESSION "Usage: rea-jackcess")
+if(TARGET rea_jackcess_cli)
+    add_test(NAME cli_help COMMAND rea_jackcess_cli --help)
+    set_tests_properties(cli_help PROPERTIES PASS_REGULAR_EXPRESSION "Usage: rea-jackcess")
 
-add_test(NAME cli_version COMMAND rea_jackcess_cli --version)
-set_tests_properties(cli_version PROPERTIES PASS_REGULAR_EXPRESSION "rea-jackcess ${PROJECT_VERSION}")
+    add_test(NAME cli_version COMMAND rea_jackcess_cli --version)
+    set_tests_properties(cli_version PROPERTIES PASS_REGULAR_EXPRESSION "rea-jackcess ${PROJECT_VERSION}")
 
-add_test(NAME cli_create_v2000
-    COMMAND rea_jackcess_cli create "${CMAKE_CURRENT_BINARY_DIR}/cli-created-v2000.mdb" v2000)
-set_tests_properties(cli_create_v2000 PROPERTIES PASS_REGULAR_EXPRESSION "Created empty Jet4 V2000")
+    add_test(NAME cli_create_v2000
+        COMMAND rea_jackcess_cli create "${CMAKE_CURRENT_BINARY_DIR}/cli-created-v2000.mdb" v2000)
+    set_tests_properties(cli_create_v2000 PROPERTIES PASS_REGULAR_EXPRESSION "Created empty Jet4 V2000")
 
-add_test(NAME cli_create_v2003
-    COMMAND rea_jackcess_cli create "${CMAKE_CURRENT_BINARY_DIR}/cli-created-v2003.mdb" v2003)
-set_tests_properties(cli_create_v2003 PROPERTIES PASS_REGULAR_EXPRESSION "Created empty Jet4 V2003")
+    add_test(NAME cli_create_v2003
+        COMMAND rea_jackcess_cli create "${CMAKE_CURRENT_BINARY_DIR}/cli-created-v2003.mdb" v2003)
+    set_tests_properties(cli_create_v2003 PROPERTIES PASS_REGULAR_EXPRESSION "Created empty Jet4 V2003")
 
-add_test(NAME cli_create_v2007
-    COMMAND rea_jackcess_cli create "${CMAKE_CURRENT_BINARY_DIR}/cli-created-v2007.accdb" v2007)
-set_tests_properties(cli_create_v2007 PROPERTIES PASS_REGULAR_EXPRESSION "Created empty ACE V2007")
+    add_test(NAME cli_create_v2007
+        COMMAND rea_jackcess_cli create "${CMAKE_CURRENT_BINARY_DIR}/cli-created-v2007.accdb" v2007)
+    set_tests_properties(cli_create_v2007 PROPERTIES PASS_REGULAR_EXPRESSION "Created empty ACE V2007")
 
-add_test(NAME cli_create_v2010
-    COMMAND rea_jackcess_cli create "${CMAKE_CURRENT_BINARY_DIR}/cli-created-v2010.accdb" v2010)
-set_tests_properties(cli_create_v2010 PROPERTIES PASS_REGULAR_EXPRESSION "Created empty ACE V2010")
+    add_test(NAME cli_create_v2010
+        COMMAND rea_jackcess_cli create "${CMAKE_CURRENT_BINARY_DIR}/cli-created-v2010.accdb" v2010)
+    set_tests_properties(cli_create_v2010 PROPERTIES PASS_REGULAR_EXPRESSION "Created empty ACE V2010")
 
-add_test(NAME cli_create_v2016
-    COMMAND rea_jackcess_cli create "${CMAKE_CURRENT_BINARY_DIR}/cli-created-v2016.accdb" v2016)
-set_tests_properties(cli_create_v2016 PROPERTIES PASS_REGULAR_EXPRESSION "Created empty ACE V2016")
+    add_test(NAME cli_create_v2016
+        COMMAND rea_jackcess_cli create "${CMAKE_CURRENT_BINARY_DIR}/cli-created-v2016.accdb" v2016)
+    set_tests_properties(cli_create_v2016 PROPERTIES PASS_REGULAR_EXPRESSION "Created empty ACE V2016")
 
-add_test(NAME cli_create_v2019
-    COMMAND rea_jackcess_cli create "${CMAKE_CURRENT_BINARY_DIR}/cli-created-v2019.accdb" v2019)
-set_tests_properties(cli_create_v2019 PROPERTIES PASS_REGULAR_EXPRESSION "Created empty ACE V2019")
+    add_test(NAME cli_create_v2019
+        COMMAND rea_jackcess_cli create "${CMAKE_CURRENT_BINARY_DIR}/cli-created-v2019.accdb" v2019)
+    set_tests_properties(cli_create_v2019 PROPERTIES PASS_REGULAR_EXPRESSION "Created empty ACE V2019")
+endif()
 
 add_executable(rea_jackcess_tests database_file_test.cpp)
 target_link_libraries(rea_jackcess_tests PRIVATE rea_jackcess::core)
@@ -108,14 +110,16 @@ foreach(query_fixture v2000 v2003)
                 "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/query-${query_fixture}.mdb")
 endforeach()
 
-# The CLI export contract, including the optional --header flag after the file argument.
-add_executable(rea_jackcess_cli_csv_tests cli_csv_test.cpp)
-target_link_libraries(rea_jackcess_cli_csv_tests PRIVATE rea_jackcess::core)
-add_test(NAME cli_csv_export
-    COMMAND rea_jackcess_cli_csv_tests
-            "$<TARGET_FILE:rea_jackcess_cli>"
-            "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/complex-data-v2007.accdb")
-set_tests_properties(cli_csv_export PROPERTIES SKIP_RETURN_CODE 77)
+if(TARGET rea_jackcess_cli)
+    # The CLI export contract, including the optional --header flag after the file argument.
+    add_executable(rea_jackcess_cli_csv_tests cli_csv_test.cpp)
+    target_link_libraries(rea_jackcess_cli_csv_tests PRIVATE rea_jackcess::core)
+    add_test(NAME cli_csv_export
+        COMMAND rea_jackcess_cli_csv_tests
+                "$<TARGET_FILE:rea_jackcess_cli>"
+                "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/complex-data-v2007.accdb")
+    set_tests_properties(cli_csv_export PROPERTIES SKIP_RETURN_CODE 77)
+endif()
 
 # The read-side error taxonomy and its context fields are a caller-visible contract.
 add_executable(rea_jackcess_error_context_tests error_context_test.cpp)
@@ -350,6 +354,9 @@ if(EXISTS "${REA_JACKCESS_PGEO_SAMPLE}")
     target_include_directories(rea_jackcess_real_sample_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
     add_test(NAME real_sample
         COMMAND rea_jackcess_real_sample_tests "${REA_JACKCESS_PGEO_SAMPLE}")
+endif()
+
+if(TARGET rea_jackcess_pgeo AND EXISTS "${REA_JACKCESS_PGEO_SAMPLE}")
     # Cloning the real PGeo sample: the copy must reproduce the full layer list.
     add_executable(rea_jackcess_pgeo_clone_tests pgeo_clone_test.cpp)
     target_link_libraries(rea_jackcess_pgeo_clone_tests PRIVATE rea_jackcess::pgeo)
@@ -377,25 +384,27 @@ foreach(access_sample "test_mdb_2000.mdb:v2000" "test_mdb_2003.mdb:v2003" "test_
     endif()
 endforeach()
 
-add_executable(rea_jackcess_pgeo_tests pgeo_layer_reader_test.cpp)
-target_link_libraries(rea_jackcess_pgeo_tests PRIVATE rea_jackcess::pgeo)
-target_include_directories(rea_jackcess_pgeo_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
-add_test(NAME pgeo_layer_reader COMMAND rea_jackcess_pgeo_tests)
-find_package(Python3 COMPONENTS Interpreter QUIET)
-if(Python3_Interpreter_FOUND)
-    add_test(NAME pgeo_layer_dump_compare_unit
-        COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/validation/test_compare_pgeo_layer_dump.py")
-endif()
-if(EXISTS "${REA_JACKCESS_PGEO_SAMPLE}")
-    add_test(NAME pgeo_sample_read
-        COMMAND rea_jackcess_pgeo_tests sample "${REA_JACKCESS_PGEO_SAMPLE}")
-endif()
-# Second, independently sourced PGeo corpus (GDAL autotest data at a pinned tag). Local-only.
-set(REA_JACKCESS_GDAL_PGEO_SAMPLE
-    "${PROJECT_SOURCE_DIR}/test_data_only_read/gdal-pgeo-sample-v3.10.0.mdb")
-if(EXISTS "${REA_JACKCESS_GDAL_PGEO_SAMPLE}")
-    add_test(NAME pgeo_gdal_sample_read
-        COMMAND rea_jackcess_pgeo_tests external "${REA_JACKCESS_GDAL_PGEO_SAMPLE}")
+if(TARGET rea_jackcess_pgeo)
+    add_executable(rea_jackcess_pgeo_tests pgeo_layer_reader_test.cpp)
+    target_link_libraries(rea_jackcess_pgeo_tests PRIVATE rea_jackcess::pgeo)
+    target_include_directories(rea_jackcess_pgeo_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+    add_test(NAME pgeo_layer_reader COMMAND rea_jackcess_pgeo_tests)
+    find_package(Python3 COMPONENTS Interpreter QUIET)
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME pgeo_layer_dump_compare_unit
+            COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/validation/test_compare_pgeo_layer_dump.py")
+    endif()
+    if(EXISTS "${REA_JACKCESS_PGEO_SAMPLE}")
+        add_test(NAME pgeo_sample_read
+            COMMAND rea_jackcess_pgeo_tests sample "${REA_JACKCESS_PGEO_SAMPLE}")
+    endif()
+    # Second, independently sourced PGeo corpus (GDAL autotest data at a pinned tag). Local-only.
+    set(REA_JACKCESS_GDAL_PGEO_SAMPLE
+        "${PROJECT_SOURCE_DIR}/test_data_only_read/gdal-pgeo-sample-v3.10.0.mdb")
+    if(EXISTS "${REA_JACKCESS_GDAL_PGEO_SAMPLE}")
+        add_test(NAME pgeo_gdal_sample_read
+            COMMAND rea_jackcess_pgeo_tests external "${REA_JACKCESS_GDAL_PGEO_SAMPLE}")
+    endif()
 endif()
 
 # The composite-index fixtures follow the same generated-on-demand rule.
