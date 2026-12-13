@@ -1,5 +1,7 @@
 # C++ 源码架构
 
+[文档中心](../docs/README.md) · [构建与测试](../docs/development.md)
+
 本文对应代码快照 `c2021d2`。接口签名见 `include/rea_jackcess/`，各格式边界和验证证据见[能力矩阵](../plan/Jackcess-C++重写/03-Jackcess-5.2.0能力矩阵.md)。
 
 ## 公开接口

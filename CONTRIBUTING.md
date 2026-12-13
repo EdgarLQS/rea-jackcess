@@ -9,7 +9,7 @@ updated regression evidence.
 
 ## Before you start
 
-- Read `README.md`, `src/ARCHITECTURE.md`, and the roadmap documents under `plan/Jackcess-C++重写/`.
+- Start with the [documentation index](docs/README.md), [architecture](src/ARCHITECTURE.md), and [historical plans](plan/Jackcess-C++重写/README.md).
 - Check existing issues and pull requests before starting a large change.
 - For a new public API, describe the corresponding Jackcess 5.2.0 behaviour and the evidence that
   will validate it.
@@ -24,7 +24,7 @@ cmake --build build
 (cd build && ctest --output-on-failure)
 ```
 
-MSYS2 UCRT64 notes for local Windows development are in `README.md`; they are development evidence,
+MSYS2 UCRT64 notes for local Windows development are in the [development guide](docs/development.md); they are development evidence,
 not a replacement for the Linux release CI.
 
 Some tests need generated fixtures or locally held samples. When a sample is absent, the test is
