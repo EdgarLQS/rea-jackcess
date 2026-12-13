@@ -1,3 +1,4 @@
+#include "util/parse_float.hpp"
 #include "expression.hpp"
 
 #include <algorithm>
@@ -377,12 +378,12 @@ double to_double(const Value& v) {
     if (auto* d = std::get_if<double>(&v)) return *d;
     if (auto* d = std::get_if<DecimalValue>(&v)) {
         double out = 0;
-        std::from_chars(d->text.data(), d->text.data() + d->text.size(), out);
+        parse_float(d->text.data(), d->text.data() + d->text.size(), out);
         return out;
     }
     if (auto* s = std::get_if<std::string>(&v)) {
         double out = 0;
-        const auto r = std::from_chars(s->data(), s->data() + s->size(), out);
+        const auto r = parse_float(s->data(), s->data() + s->size(), out);
         if (r.ec == std::errc{}) return out;
     }
     throw std::invalid_argument("Expression: value is not numeric");
@@ -481,8 +482,7 @@ private:
         if (n.literal_kind == TokenKind::boolean) return n.text == "true";
         if (n.literal_kind == TokenKind::text) return n.text;
         double d = 0;
-        const auto r = std::from_chars(n.text.data(), n.text.data() + n.text.size(), d,
-                                       std::chars_format::general);
+        const auto r = parse_float(n.text.data(), n.text.data() + n.text.size(), d);
         if (r.ec != std::errc{}) throw std::invalid_argument("Expression: invalid number '" + n.text + "'");
         if (d == std::floor(d) && std::abs(d) < 2147483648.0) return static_cast<std::int32_t>(d);
         return d;

@@ -6,6 +6,8 @@
 
 `rea-jackcess` 是独立的 C++17 原生 MDB/ACCDB 库，以 Jackcess 5.2.0 为兼容基线，采用 Apache-2.0 许可证。核心库依赖 zlib，运行时无需 JVM、libmdb 或 GDAL。
 
+默认将核心和 PGeo 打包成一个动态库。Windows、Linux 和 macOS 的安装包与部署说明见[开发指南](docs/development.md#动态库与-ci-安装包)。
+
 ## 快速开始
 
 在 Linux 上准备 CMake 3.16+、C++17 编译器和 zlib 开发包。在仓库根目录执行以下命令，读取随仓库提供的[只读样本](test_data_only_read/README.md)。

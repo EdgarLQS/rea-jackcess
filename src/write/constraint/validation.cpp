@@ -1,3 +1,5 @@
+#include "util/local_time.hpp"
+#include "util/parse_float.hpp"
 #include "catalog/row_reader.hpp"
 #include "catalog/table_definition.hpp"
 #include "expression/expression.hpp"
@@ -14,12 +16,10 @@
 #include <algorithm>
 #include <cctype>
 #include <charconv>
-#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
-#include <ctime>
 #include <iterator>
 #include <limits>
 #include <optional>
@@ -51,8 +51,8 @@ static std::optional<double> parse_floating_validation_token(std::string_view& t
         return std::nullopt;
     }
     double value{};
-    const auto parsed = std::from_chars(text.data(), text.data() + text.size(),
-                                        value, std::chars_format::general);
+    const auto parsed = parse_float(text.data(), text.data() + text.size(),
+                                        value);
     if (parsed.ec != std::errc{} || parsed.ptr == text.data() || !std::isfinite(value)) {
         return std::nullopt;
     }
@@ -242,18 +242,6 @@ static std::optional<std::string> date_only_default_to_iso8601(std::string_view 
     return std::string(year_text) + "-" + padded_month + "-" + padded_day + "T00:00";
 }
 
-// Current local time as the ISO-8601 text Now()/Date() produce ("YYYY-MM-DDTHH:MM").
-static std::string current_iso8601() {
-    const auto now = std::chrono::system_clock::now();
-    const auto seconds = std::chrono::duration_cast<std::chrono::seconds>(now.time_since_epoch()).count();
-    const std::time_t local = static_cast<std::time_t>(seconds);
-    std::tm broken{};
-    localtime_r(&local, &broken);
-    char buffer[32];
-    std::strftime(buffer, sizeof(buffer), "%Y-%m-%dT%H:%M", &broken);
-    return std::string(buffer);
-}
-
 // Converts an evaluated expression value to the storage type of a default-valued column.
 static bool expression_truthy(const Value& v) {
     if (auto* b = std::get_if<bool>(&v)) return *b;
@@ -416,10 +404,9 @@ Value evaluate_column_default(const PageFile& file, const ReadableTableSchema& t
     if (column.type == 0x06) {
         float number{};
         if (!numeric_literal.empty()) {
-            const auto parsed = std::from_chars(numeric_literal.data(),
+            const auto parsed = parse_float(numeric_literal.data(),
                                                 numeric_literal.data() + numeric_literal.size(),
-                                                number,
-                                                std::chars_format::general);
+                                                number);
             if (parsed.ec == std::errc{} && parsed.ptr == numeric_literal.data() + numeric_literal.size() &&
                 std::isfinite(number)) {
                 return number;
@@ -430,10 +417,9 @@ Value evaluate_column_default(const PageFile& file, const ReadableTableSchema& t
     if (column.type == 0x07) {
         double number{};
         if (!numeric_literal.empty()) {
-            const auto parsed = std::from_chars(numeric_literal.data(),
+            const auto parsed = parse_float(numeric_literal.data(),
                                                 numeric_literal.data() + numeric_literal.size(),
-                                                number,
-                                                std::chars_format::general);
+                                                number);
             if (parsed.ec == std::errc{} && parsed.ptr == numeric_literal.data() + numeric_literal.size() &&
                 std::isfinite(number)) {
                 return number;

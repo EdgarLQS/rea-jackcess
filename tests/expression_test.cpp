@@ -1,6 +1,7 @@
 // Unit tests for the expression evaluator used by default values and validation rules.
 
 #include "expression/expression.hpp"
+#include "util/parse_float.hpp"
 
 #include <cstdint>
 #include <iostream>
@@ -85,6 +86,19 @@ void expect_error(const std::string& expr) {
 }  // namespace
 
 int main() {
+    using rea_jackcess::detail::parse_float;
+    for (const std::string token : {" +1", "+1", ".", "1e9999"}) {
+        double value = 42;
+        const auto parsed = parse_float(token.data(), token.data() + token.size(), value);
+        check(parsed.ec != std::errc{} && value == 42, "invalid decimal accepted: " + token);
+    }
+    {
+        const std::string token = "-.25e2 AND";
+        float value = 0;
+        const auto parsed = parse_float(token.data(), token.data() + token.size(), value);
+        check(parsed.ec == std::errc{} && parsed.ptr == token.data() + 6 && value == -25,
+              "floating-point prefix or exponent parsed incorrectly");
+    }
     // Arithmetic and precedence.
     expect_number("1 + 2 * 3", 7);
     expect_number("(1 + 2) * 3", 9);

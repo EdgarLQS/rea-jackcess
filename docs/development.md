@@ -8,7 +8,25 @@
 
 [CMake 配置](../CMakeLists.txt)中的 `REA_JACKCESS_BUILD_CLI`、`REA_JACKCESS_BUILD_PGEO`、`REA_JACKCESS_INSTALL`（默认 ON）；`REA_JACKCESS_BUILD_FUZZERS` 仅 Clang，默认 OFF，见 [`fuzz/README.md`](../fuzz/README.md)。
 
-Windows 仅用于本机开发验证，不在发布平台范围内。MSYS2 UCRT64 下需把 `C:\msys64\ucrt64\bin` 加入 `PATH`（编译器子进程依赖其中的 DLL），并显式指定 `g++.exe`、`gcc.exe` 和 `ninja.exe`。
+Windows CI 使用 MSVC 和 vcpkg 的 `zlib:x64-windows-static-md`。MSYS2 UCRT64 下需把 `C:\msys64\ucrt64\bin` 加入 `PATH`（编译器子进程依赖其中的 DLL），并显式指定 `g++.exe`、`gcc.exe` 和 `ninja.exe`。
+
+## 动态库与 CI 安装包
+
+默认构建将核心和 PGeo 编入一个动态库。下游只需链接 `rea_jackcess::core`。旧的 `rea_jackcess::pgeo` 是兼容目标，关闭 `REA_JACKCESS_BUILD_PGEO` 后不提供该目标。若只需要动态库，可同时关闭 CLI 和测试，保留 PGeo 默认值。
+
+```sh
+cmake -S . -B build/runtime-only -DREA_JACKCESS_BUILD_CLI=OFF -DBUILD_TESTING=OFF
+cmake --build build/runtime-only --config Release
+cmake --install build/runtime-only --config Release --prefix build/package
+```
+
+| CI 平台 | 项目运行库 |
+|---|---|
+| Windows x64 | `bin/rea_jackcess.dll` |
+| Linux x86_64、ARM64 | `lib/librea_jackcess.so` |
+| macOS Intel、Apple Silicon | `lib/librea_jackcess.dylib` |
+
+[CI](https://github.com/EdgarLQS/rea-jackcess/actions/workflows/ci.yml) 的安装包还包含 CLI、头文件和 CMake 配置。Windows 的 `.lib` 是链接时使用的导入库。部署时把 DLL 放在应用程序旁边或加入 PATH。Linux 和 macOS 使用系统 zlib，所有平台均需兼容的 C++ 运行时。升级时请使用干净的安装目录，避免旧静态库残留。
 
 ## 运行回归测试
 
@@ -24,7 +42,7 @@ Windows 仅用于本机开发验证，不在发布平台范围内。MSYS2 UCRT64
 |---|---|
 | `include/rea_jackcess/` | 对外 C++ 接口（`Database`、`Table`、`RowCursor`、`Value`、CSV、PGeo 等） |
 | `src/` | 内部实现：`api`、`format`、`page`、`catalog`、`value`、`index`、`io`、`expression`、`write`、`util` |
-| `adapters/pgeo/` | 独立 PGeo 适配层 `rea_jackcess::pgeo`，仅依赖核心公开 API |
+| `adapters/pgeo/` | 编入主库的 PGeo 适配层 `rea_jackcess::pgeo`，仅依赖核心公开 API |
 | `tools/cli/` | `rea-jackcess` 命令行工具 |
 | `tools/validation/` | 与固定 Jackcess 5.2.0 的对照脚本和 Java 探针 |
 | `tests/` | CTest 单元与格式回归；样本缺失的用例返回 77 或跳过注册 |

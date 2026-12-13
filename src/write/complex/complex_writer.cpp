@@ -1,3 +1,4 @@
+#include "util/local_time.hpp"
 #include "catalog/row_reader.hpp"
 #include "catalog/table_definition.hpp"
 #include "index/index_cursor.hpp"
@@ -12,9 +13,7 @@
 #include "write/row/update.hpp"
 
 #include <algorithm>
-#include <chrono>
 #include <cstdint>
-#include <ctime>
 #include <limits>
 #include <mutex>
 #include <optional>
@@ -46,17 +45,6 @@ void add_jet4_complex_version(Jet4WriteContext& context, std::size_t table_index
                               const std::string& column_name, RowId parent_row_id,
                               const std::string& text) {
     add_jet4_complex_item(context, table_index, column_name, parent_row_id, Value{}, nullptr, &text);
-}
-
-static Value current_local_datetime() {
-    const auto now = std::chrono::system_clock::now();
-    const auto seconds = std::chrono::duration_cast<std::chrono::seconds>(now.time_since_epoch()).count();
-    const std::time_t local = static_cast<std::time_t>(seconds);
-    std::tm broken{};
-    localtime_r(&local, &broken);
-    char buffer[32];
-    std::strftime(buffer, sizeof(buffer), "%Y-%m-%dT%H:%M", &broken);
-    return DateTimeValue{std::string(buffer)};
 }
 
 void add_jet4_complex_item(Jet4WriteContext& context, std::size_t table_index,
@@ -204,7 +192,7 @@ void add_jet4_complex_item(Jet4WriteContext& context, std::size_t table_index,
                                                            : attachment->file_name.substr(dot + 1);
         }
         if (time_pos) {
-            flat_row[*time_pos] = current_local_datetime();
+            flat_row[*time_pos] = DateTimeValue{current_iso8601()};
         }
     } else if (is_version) {
         // Version history: a MEMO column holds the text and a SHORT_DATE_TIME column the time.
@@ -227,7 +215,7 @@ void add_jet4_complex_item(Jet4WriteContext& context, std::size_t table_index,
         }
         flat_row[*value_pos] = MemoValue{*version_text, {}};
         if (modified_pos) {
-            flat_row[*modified_pos] = current_local_datetime();
+            flat_row[*modified_pos] = DateTimeValue{current_iso8601()};
         }
     } else {
         // The scalar item lives in the flat table's value column: the one column that is neither

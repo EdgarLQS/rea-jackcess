@@ -60,10 +60,10 @@
 
 ## 构建与依赖
 
-`src/CMakeLists.txt` 将内部对象包合并为静态库，下游链接 `rea_jackcess::core`。六份空库模板及文本索引权重嵌入库中，其来源与哈希见[第三方资源说明](../third_party/jackcess-5.2.0/README.md)。内部类型位于 `rea_jackcess::detail`。
+`src/CMakeLists.txt` 将内部对象包合并为动态库，下游链接 `rea_jackcess::core`。六份空库模板及文本索引权重嵌入库中，其来源与哈希见[第三方资源说明](../third_party/jackcess-5.2.0/README.md)。内部类型位于 `rea_jackcess::detail`。
 
-`adapters/pgeo/` 构建为可选的 `rea_jackcess::pgeo`，通过核心公开 API 提供图层目录映射、属性和原始 SHAPE 读取，以及数据库文件字节克隆。GDAL/ArcGIS 几何互操作仍缺外部验收。CLI 和测试是独立目标，canonical 诊断可使用内部目录结构输出解析上下文。固定 JAR 及第三方对照工具用于验证，核心库的外部链接依赖为 zlib。
+`adapters/pgeo/` 默认编入同一动态库并保留兼容目标 `rea_jackcess::pgeo`，通过核心公开 API 提供图层目录映射、属性和原始 SHAPE 读取，以及数据库文件字节克隆。GDAL/ArcGIS 几何互操作仍缺外部验收。CLI 和测试是独立目标，canonical 诊断可使用内部目录结构输出解析上下文。固定 JAR 及第三方对照工具用于验证，核心库的外部链接依赖为 zlib。
 
 - [预设](../CMakePresets.json)定义常用构建组合。关闭 CLI 或 PGeo 时，仅注册仍可运行的测试。
 - [模板嵌入](../cmake/EmbedTemplates.cmake)核对每份空库的 SHA-256，再通过[源文件模板](../cmake/database_templates.cpp.in)生成版本分派和字节数组。
-- [安装规则](../cmake/Install.cmake)导出静态库、可选目标、头文件和包配置。安装后可用[独立消费工程](../tools/validation/package-consumer/)验证核心与 PGeo 链接。
+- [安装规则](../cmake/Install.cmake)导出动态库、可选目标、头文件和包配置。安装后可用[独立消费工程](../tools/validation/package-consumer/)验证核心与 PGeo 链接。
