@@ -30,6 +30,13 @@ endfunction()
 rea_jackcess_add_package(api
     api/complex_values.cpp
     api/database.cpp
+    api/database_create.cpp
+    api/database_state.cpp
+    api/linked_table.cpp
+    api/properties.cpp
+    api/row.cpp
+    api/row_cursor.cpp
+    api/table_access.cpp
     api/ole_stream.cpp
     api/page_codec.cpp
     api/database_file.cpp

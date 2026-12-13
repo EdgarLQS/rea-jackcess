@@ -30,13 +30,6 @@ bool column_names_equal(std::string_view left, std::string_view right) {
            });
 }
 
-const detail::TableState& checked_state(const std::shared_ptr<detail::TableState>& state) {
-    if (!state) {
-        throw std::logic_error("Table has no state; it may have been moved from");
-    }
-    return *state;
-}
-
 }  // namespace
 
 std::vector<Row> Table::raw_complex_values(std::string_view complex_column_name, RowId parent_row_id) const {

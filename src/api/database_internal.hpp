@@ -66,4 +66,15 @@ struct TableState {
     ErrorHandler error_handler;              // Table-level decode error handler.
 };
 
+/// Maps an on-disk type code to the public column type.
+DataType public_data_type(std::uint8_t type_code);
+/// Rebuilds public column metadata from the current table definition.
+std::vector<ColumnInfo> public_columns(const TableDefinition& definition);
+/// Rebuilds public index metadata from the current table definition.
+std::vector<IndexInfo> public_indexes(const TableDefinition& definition);
+/// Returns the live handle state or throws std::logic_error for a moved-from handle.
+const DatabaseState& checked_state(const std::shared_ptr<DatabaseState>& state);
+/// Returns the live table state or throws std::logic_error for a moved-from handle.
+const TableState& checked_state(const std::shared_ptr<TableState>& state);
+
 }
