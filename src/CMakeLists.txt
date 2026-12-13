@@ -153,6 +153,20 @@ rea_jackcess_add_package(write
     write/jet4_global_usage_map.hpp
     write/jet4_relationship_creator.cpp
     write/jet4_relationship_creator.hpp
+    write/row/errors.cpp
+    write/row/row_encoder.cpp
+    write/row/table_layout.cpp
+    write/row/data_pages.cpp
+    write/row/long_values.cpp
+    write/index/index_updater.cpp
+    write/constraint/foreign_keys.cpp
+    write/constraint/validation.cpp
+    write/row/append.cpp
+    write/transaction/write_operation.cpp
+    write/schema/schema_writer.cpp
+    write/complex/complex_writer.cpp
+    write/row/update.cpp
+    write/row/remove.cpp
     write/jet4_row_writer.cpp
     write/jet4_row_writer.hpp
     write/jet4_variable_type.hpp
