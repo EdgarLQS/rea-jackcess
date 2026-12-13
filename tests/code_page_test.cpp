@@ -1,3 +1,4 @@
+#include "support/check.hpp"
 // The Jet3 code-page tables replay Java NIO decoding, which is what the fixed Jackcess 5.2.0
 // uses for legacy text. The expected strings below come from authoritative sources (Unicode code
 // charts and Python's codecs, cross-checked at generation time), not from the generator.
@@ -16,11 +17,7 @@ namespace {
 
 using rea_jackcess::detail::decode_code_page_text;
 
-void check(bool condition, const std::string& message) {
-    if (!condition) {
-        throw std::runtime_error(message);
-    }
-}
+using rea_jackcess::test::check;
 
 std::string decode(std::initializer_list<std::uint8_t> bytes, std::uint16_t code_page = 1252) {
     return decode_code_page_text({bytes.begin(), bytes.end()}, code_page);

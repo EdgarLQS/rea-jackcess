@@ -1,3 +1,4 @@
+#include "support/check.hpp"
 #include "catalog/system_catalog.hpp"
 #include "catalog/complex_column.hpp"
 #include "catalog/property_map.hpp"
@@ -29,11 +30,7 @@ namespace {
 
 constexpr std::size_t page_size = 4096;
 
-void check(bool condition, const std::string& message) {
-    if (!condition) {
-        throw std::runtime_error(message);
-    }
-}
+using rea_jackcess::test::check;
 
 void write_u16(std::vector<std::uint8_t>& bytes, std::size_t offset, std::uint16_t value) {
     bytes[offset] = static_cast<std::uint8_t>(value);

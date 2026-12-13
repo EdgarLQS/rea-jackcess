@@ -1,3 +1,4 @@
+#include "support/check.hpp"
 // Creates ACE V2016/V2019 databases from scratch via Database::create (pinned Jackcess templates),
 // then exercises table creation, row writes and reopen.
 
@@ -28,11 +29,7 @@ using rea_jackcess::FileFormat;
 using rea_jackcess::Table;
 using rea_jackcess::TableBuilder;
 
-void check(bool condition, const std::string& message) {
-    if (!condition) {
-        throw std::runtime_error(message);
-    }
-}
+using rea_jackcess::test::check;
 
 class TemporaryDirectory {
 public:

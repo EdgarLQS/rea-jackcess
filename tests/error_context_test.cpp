@@ -1,3 +1,4 @@
+#include "support/check.hpp"
 // Fixes the read-side error taxonomy callers may rely on: which DatabaseErrorCode each failure
 // category uses and which context fields are filled. Cases that need a real ACE sample read the
 // committed fixture and are skipped when it is absent.
@@ -26,11 +27,7 @@ using rea_jackcess::DatabaseFile;
 using rea_jackcess::DatabaseOpenMode;
 using rea_jackcess::Table;
 
-void check(bool condition, const std::string& message) {
-    if (!condition) {
-        throw std::runtime_error(message);
-    }
-}
+using rea_jackcess::test::check;
 
 class TemporaryDirectory {
 public:

@@ -1,3 +1,4 @@
+#include "support/check.hpp"
 #include "rea_jackcess/database.hpp"
 
 #include <algorithm>
@@ -25,11 +26,7 @@ using rea_jackcess::Row;
 using rea_jackcess::Table;
 using rea_jackcess::Value;
 
-void check(bool condition, const std::string& message) {
-    if (!condition) {
-        throw std::runtime_error(message);
-    }
-}
+using rea_jackcess::test::check;
 
 // A read-only open must not rewrite the fixture, including the system tables the reader walks.
 std::string read_bytes(const std::filesystem::path& path) {

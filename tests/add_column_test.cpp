@@ -1,3 +1,4 @@
+#include "support/check.hpp"
 // Exercises Table::add_column against tables created by this library. It follows Jackcess
 // TableUpdater.addColumn semantics: the definition grows and existing rows are not rewritten, so
 // they read the new column as NULL.
@@ -30,11 +31,7 @@ using rea_jackcess::Table;
 using rea_jackcess::TableBuilder;
 using rea_jackcess::Value;
 
-void check(bool condition, const std::string& message) {
-    if (!condition) {
-        throw std::runtime_error(message);
-    }
-}
+using rea_jackcess::test::check;
 
 class TemporaryDirectory {
 public:

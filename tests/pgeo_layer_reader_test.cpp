@@ -1,3 +1,4 @@
+#include "support/check.hpp"
 #include "rea_jackcess/pgeo/layer_reader.hpp"
 
 #include "util/sha256.hpp"
@@ -33,11 +34,7 @@ constexpr const char* feature_class_guid = "{70737809-852c-4a03-9e22-2cecea5b9bf
 constexpr const char* sample_sha256 =
     "0bc0acb9c732de1e17c43c2d0a6019f7b5a62ccf83c5818a1bc42db7dbc460c6";
 
-void check(bool condition, const std::string& message) {
-    if (!condition) {
-        throw std::runtime_error(message);
-    }
-}
+using rea_jackcess::test::check;
 
 class TemporaryDatabase {
 public:

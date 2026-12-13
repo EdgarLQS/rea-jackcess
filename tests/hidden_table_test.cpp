@@ -1,3 +1,4 @@
+#include "support/check.hpp"
 #include "rea_jackcess/database.hpp"
 
 #include "catalog/row_reader.hpp"
@@ -23,11 +24,7 @@ namespace detail = rea_jackcess::detail;
 
 using rea_jackcess::Database;
 
-void check(bool condition, const std::string& message) {
-    if (!condition) {
-        throw std::runtime_error(message);
-    }
-}
+using rea_jackcess::test::check;
 
 std::vector<std::uint8_t> read_file(const std::filesystem::path& path) {
     std::ifstream input(path, std::ios::binary);

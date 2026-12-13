@@ -1,3 +1,4 @@
+#include "support/check.hpp"
 #include "rea_jackcess/database.hpp"
 
 #include <algorithm>
@@ -14,11 +15,7 @@ namespace {
 
 using rea_jackcess::Database;
 
-void check(bool condition, const std::string& message) {
-    if (!condition) {
-        throw std::runtime_error(message);
-    }
-}
+using rea_jackcess::test::check;
 
 std::string read_bytes(const std::filesystem::path& path) {
     std::ifstream input(path, std::ios::binary);

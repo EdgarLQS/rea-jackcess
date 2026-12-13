@@ -1,3 +1,4 @@
+#include "support/check.hpp"
 #include "rea_jackcess/database.hpp"
 
 #include "page/page_file.hpp"
@@ -25,11 +26,7 @@ using rea_jackcess::Table;
 using rea_jackcess::TableBuilder;
 namespace detail = rea_jackcess::detail;
 
-void check(bool condition, const std::string& message) {
-    if (!condition) {
-        throw std::runtime_error(message);
-    }
-}
+using rea_jackcess::test::check;
 
 class TemporaryDirectory {
 public:

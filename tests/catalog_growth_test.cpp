@@ -1,3 +1,4 @@
+#include "support/check.hpp"
 #include "rea_jackcess/database.hpp"
 
 #include "catalog/table_catalog.hpp"
@@ -26,11 +27,7 @@ using rea_jackcess::DatabaseOpenMode;
 using rea_jackcess::DataType;
 using rea_jackcess::TableBuilder;
 
-void check(bool condition, const std::string& message) {
-    if (!condition) {
-        throw std::runtime_error(message);
-    }
-}
+using rea_jackcess::test::check;
 
 class TemporaryDirectory {
 public:

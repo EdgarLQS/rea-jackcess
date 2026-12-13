@@ -1,3 +1,4 @@
+#include "support/check.hpp"
 // Exercises literal default values with expression evaluation: text concatenation with `&`
 // (Jackcess defaultValue with setEvaluateExpressions), plus literal numeric defaults.
 
@@ -25,11 +26,7 @@ using rea_jackcess::PropertyMapInfo;
 using rea_jackcess::Table;
 using rea_jackcess::TableBuilder;
 
-void check(bool condition, const std::string& message) {
-    if (!condition) {
-        throw std::runtime_error(message);
-    }
-}
+using rea_jackcess::test::check;
 
 class TemporaryDirectory {
 public:

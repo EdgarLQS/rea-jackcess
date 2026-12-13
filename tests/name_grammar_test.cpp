@@ -1,3 +1,4 @@
+#include "support/check.hpp"
 // Object-name grammar: which catalog rows become tables, and what each table contains.
 //
 // The committed fixtures are written by the fixed Jackcess 5.2.0 JAR (see
@@ -22,11 +23,7 @@ namespace {
 using rea_jackcess::Database;
 using rea_jackcess::Table;
 
-void check(bool condition, const std::string& message) {
-    if (!condition) {
-        throw std::runtime_error(message);
-    }
-}
+using rea_jackcess::test::check;
 
 // Renders a UTF-8 name as its UTF-16 code units, so look-alikes stay distinguishable in failures.
 std::string describe(const std::string& name) {

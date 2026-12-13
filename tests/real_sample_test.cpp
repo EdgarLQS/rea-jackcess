@@ -1,3 +1,4 @@
+#include "support/check.hpp"
 #include "rea_jackcess/database.hpp"
 
 #include "util/sha256.hpp"
@@ -18,11 +19,7 @@ namespace {
 constexpr const char* pinned_sample_sha256 =
     "0bc0acb9c732de1e17c43c2d0a6019f7b5a62ccf83c5818a1bc42db7dbc460c6";
 
-void check(bool condition, const std::string& message) {
-    if (!condition) {
-        throw std::runtime_error(message);
-    }
-}
+using rea_jackcess::test::check;
 
 const rea_jackcess::Table& require_table(const std::vector<rea_jackcess::Table>& tables,
                                          const std::string& name) {

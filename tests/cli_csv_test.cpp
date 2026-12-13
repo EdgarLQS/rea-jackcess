@@ -1,3 +1,4 @@
+#include "support/check.hpp"
 // The CLI export contract: `--header` adds the column-name row, the flag is optional, and an
 // unknown option is rejected instead of being ignored. The expected text is the fixed Jackcess
 // 5.2.0 ExportUtil output for the same table.
@@ -16,11 +17,7 @@
 
 namespace {
 
-void check(bool condition, const std::string& message) {
-    if (!condition) {
-        throw std::runtime_error(message);
-    }
-}
+using rea_jackcess::test::check;
 
 class TemporaryDirectory {
 public:

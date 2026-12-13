@@ -1,3 +1,4 @@
+#include "support/check.hpp"
 #include "page/page_writer.hpp"
 
 #include "rea_jackcess/database_file.hpp"
@@ -14,11 +15,7 @@
 
 namespace {
 
-void check(bool condition, const std::string& message) {
-    if (!condition) {
-        throw std::runtime_error(message);
-    }
-}
+using rea_jackcess::test::check;
 
 class TemporaryDirectory {
 public:

@@ -1,3 +1,4 @@
+#include "support/check.hpp"
 #include "rea_jackcess/database.hpp"
 
 #include <algorithm>
@@ -24,11 +25,7 @@ using rea_jackcess::Row;
 using rea_jackcess::Table;
 using rea_jackcess::Value;
 
-void check(bool condition, const std::string& message) {
-    if (!condition) {
-        throw std::runtime_error(message);
-    }
-}
+using rea_jackcess::test::check;
 
 // The fixture stores 9000 characters plus a non-ASCII tail in rows 3 and 4, so the MEMO payload
 // spans several data pages and row 4 arrives through an overflow row after the update.

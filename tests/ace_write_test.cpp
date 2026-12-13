@@ -1,3 +1,4 @@
+#include "support/check.hpp"
 // Exercises ACE ordinary-table row editing against samples written by the fixed Jackcess 5.2.0
 // JAR (or existing upstream ACE samples). Every file is copied first; the source is never touched.
 
@@ -36,11 +37,7 @@ using rea_jackcess::Row;
 using rea_jackcess::Table;
 using rea_jackcess::Value;
 
-void check(bool condition, const std::string& message) {
-    if (!condition) {
-        throw std::runtime_error(message);
-    }
-}
+using rea_jackcess::test::check;
 
 class TemporaryDirectory {
 public:

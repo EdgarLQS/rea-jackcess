@@ -1,3 +1,4 @@
+#include "support/check.hpp"
 #include "rea_jackcess/database.hpp"
 #include "rea_jackcess/database_file.hpp"
 
@@ -21,11 +22,7 @@ using rea_jackcess::DatabaseErrorCode;
 using rea_jackcess::Row;
 using rea_jackcess::Table;
 
-void check(bool condition, const std::string& message) {
-    if (!condition) {
-        throw std::runtime_error(message);
-    }
-}
+using rea_jackcess::test::check;
 
 class TemporaryDirectory {
 public:

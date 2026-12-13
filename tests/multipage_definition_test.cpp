@@ -1,3 +1,4 @@
+#include "support/check.hpp"
 #include "rea_jackcess/database.hpp"
 
 #include "catalog/table_catalog.hpp"
@@ -25,11 +26,7 @@ using rea_jackcess::Value;
 constexpr int column_count = 55;
 constexpr int index_count = 30;
 
-void check(bool condition, const std::string& message) {
-    if (!condition) {
-        throw std::runtime_error(message);
-    }
-}
+using rea_jackcess::test::check;
 
 class TemporaryDirectory {
 public:

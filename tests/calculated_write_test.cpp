@@ -1,3 +1,4 @@
+#include "support/check.hpp"
 // Inserts a plain row into the upstream extDateTestV2019 table whose table has a calculated column
 // ([DateNormal]) plus a sparse variable-column layout, then checks the calculated result equals its
 // source after reopen. The sample is local-only; the test skips (77) when it is absent.
@@ -15,11 +16,7 @@
 namespace {
 using namespace rea_jackcess;
 
-void check(bool condition, const std::string& message) {
-    if (!condition) {
-        throw std::runtime_error(message);
-    }
-}
+using rea_jackcess::test::check;
 
 class TemporaryDirectory {
 public:

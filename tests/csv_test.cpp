@@ -1,3 +1,4 @@
+#include "support/check.hpp"
 #include "rea_jackcess/csv.hpp"
 #include "rea_jackcess/database.hpp"
 
@@ -30,11 +31,7 @@ using rea_jackcess::Table;
 using rea_jackcess::TableBuilder;
 using rea_jackcess::Value;
 
-void check(bool condition, const std::string& message) {
-    if (!condition) {
-        throw std::runtime_error(message);
-    }
-}
+using rea_jackcess::test::check;
 
 class TemporaryDirectory {
 public:

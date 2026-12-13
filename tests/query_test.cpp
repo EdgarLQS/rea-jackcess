@@ -1,3 +1,4 @@
+#include "support/check.hpp"
 #include "rea_jackcess/database.hpp"
 
 #include <algorithm>
@@ -36,11 +37,7 @@ private:
     std::filesystem::path path_;
 };
 
-void check(bool condition, const std::string& message) {
-    if (!condition) {
-        throw std::runtime_error(message);
-    }
-}
+using rea_jackcess::test::check;
 
 struct ExpectedQuery {
     std::string name;

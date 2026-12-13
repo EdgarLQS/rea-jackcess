@@ -1,3 +1,4 @@
+#include "support/check.hpp"
 // A read-only handle can only use an encoded database through a caller-supplied page codec. The
 // test scrambles a database it just created, so no committed sample is needed: page zero stays
 // plain and declares the encoding, pages 1..n are XOR-scrambled, and a codec reverses that.
@@ -38,11 +39,7 @@ using rea_jackcess::Value;
 
 constexpr std::uint8_t scramble_key = 0x5A;
 
-void check(bool condition, const std::string& message) {
-    if (!condition) {
-        throw std::runtime_error(message);
-    }
-}
+using rea_jackcess::test::check;
 
 class TemporaryDirectory {
 public:

@@ -1,3 +1,4 @@
+#include "support/check.hpp"
 #include "rea_jackcess/database.hpp"
 
 #include <algorithm>
@@ -14,11 +15,7 @@ using rea_jackcess::Database;
 using rea_jackcess::FileFormat;
 using rea_jackcess::Table;
 
-void check(bool condition, const std::string& message) {
-    if (!condition) {
-        throw std::runtime_error(message);
-    }
-}
+using rea_jackcess::test::check;
 
 FileFormat parse_format(const std::string& name) {
     if (name == "v2000") {

@@ -1,3 +1,4 @@
+#include "support/check.hpp"
 // Exercises Table::add_complex_value on an ACE multi-value column: the parent cell gets a foreign
 // key and a flat-table row carries the item, which reads back after reopen.
 
@@ -26,11 +27,7 @@ using rea_jackcess::MultiValueItem;
 using rea_jackcess::RowCursor;
 using rea_jackcess::Table;
 
-void check(bool condition, const std::string& message) {
-    if (!condition) {
-        throw std::runtime_error(message);
-    }
-}
+using rea_jackcess::test::check;
 
 class TemporaryDirectory {
 public:

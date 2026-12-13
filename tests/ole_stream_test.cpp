@@ -1,3 +1,4 @@
+#include "support/check.hpp"
 #include "rea_jackcess/database.hpp"
 
 #include <cstdint>
@@ -14,11 +15,7 @@ using rea_jackcess::DatabaseError;
 using rea_jackcess::OleStream;
 using rea_jackcess::Table;
 
-void check(bool condition, const std::string& message) {
-    if (!condition) {
-        throw std::runtime_error(message);
-    }
-}
+using rea_jackcess::test::check;
 
 Table find_table(const Database& database, const std::string& name) {
     for (const auto& table : database.tables()) {
