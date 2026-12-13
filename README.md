@@ -22,7 +22,7 @@ cmake --build build
 | 目标 | 从这里开始 |
 |---|---|
 | 查看格式、输出 JSON、导入或导出 CSV | [命令行指南](docs/cli.md) |
-| 安装库并读取用户表 | [C++ 示例](docs/cpp.md) |
+| 安装库并读取用户表 | [C++ 集成](docs/cpp.md) · [可运行示例](examples/README.md) |
 | 判断已有数据库能否编辑 | [格式支持与写入限制](docs/compatibility.md) |
 | 运行测试、定位源码 | [开发指南](docs/development.md) |
 | 查找设计、验证证据与历史版本 | [文档中心](docs/README.md) · [变更日志](CHANGELOG.md) |

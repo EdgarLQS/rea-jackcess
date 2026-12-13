@@ -28,4 +28,4 @@ CLI 显示的是 [CMake 项目版本](../CMakeLists.txt)。判断某项能力是
 | 普通表编辑候选 `0.2.0-edit-preview` | [实施计划](../plan/Jackcess-C++重写/18-普通表可编辑实施计划.md) · [里程碑记录](../plan/Jackcess-C++重写/19-普通表可编辑发布记录.md) |
 | 后续写入变更 | [未发布变更](../CHANGELOG.md#unreleased) · [写入对齐记录](../plan/Jackcess-C++重写/21-完整写入对齐路线图.md) |
 
-项目已停止主动维护。[历史计划与验证索引](../plan/Jackcess-C++重写/README.md)保留原始编号和[实施工作包](../plan/Jackcess-C++重写/01-实施工作包.md)，供复现与 fork 参考。
+项目已停止主动维护。[历史资料归档](../plan/README.md)保留原始编号和[实施工作包](../plan/Jackcess-C++重写/01-实施工作包.md)，供复现与 fork 参考。

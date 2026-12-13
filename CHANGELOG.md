@@ -5,6 +5,14 @@ for public API changes; pre-1.0 releases may still change the API between minor 
 
 ## Unreleased
 
+### Developer workflow
+
+- Added CMake presets, labeled test suites and [standalone examples](examples/README.md).
+- Fixed test configuration when the CLI or PGeo adapter is disabled.
+- Split database handles, cursor operations and the Jet4/ACE writer into [focused modules](src/ARCHITECTURE.md). Public headers and installed target names are unchanged.
+
+### Compatibility baseline
+
 Source snapshot `c2021d2` includes the `0.2.0-edit-preview` ordinary-table editing
 milestone and the following later changes. The preview remains a milestone candidate.
 
