@@ -54,7 +54,11 @@ std::from_chars_result parse_float(const char* first, const char* last, Float& v
     value = result;
     return {p, {}};
 #else
-    return std::from_chars(first, last, value, std::chars_format::general);
+    // Some implementations assign infinity on overflow. Commit only successful parses.
+    Float parsed{};
+    const auto result = std::from_chars(first, last, parsed, std::chars_format::general);
+    if (result.ec == std::errc{}) value = parsed;
+    return result;
 #endif
 }
 

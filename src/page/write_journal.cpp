@@ -226,7 +226,13 @@ void WriteJournal::recover(const std::filesystem::path& database) {
     }
     struct Closer {
         int fd;
-        ~Closer() { close_file(fd); }
+        void close() {
+            if (fd >= 0) {
+                close_file(fd);
+                fd = -1;
+            }
+        }
+        ~Closer() { close(); }
     } journal_closer{journal};
 
     std::uint8_t header[header_size];
@@ -266,17 +272,13 @@ void WriteJournal::recover(const std::filesystem::path& database) {
         }
         originals[page_number] = std::move(bytes);
     }
-    close_file(journal);
-    journal_closer.fd = -1;
+    journal_closer.close();
 
     const int database_fd = open_for_update(database);
     if (database_fd < 0) {
         journal_error(database, "Cannot open the database for journal recovery");
     }
-    struct DbCloser {
-        int fd;
-        ~DbCloser() { close_file(fd); }
-    } database_closer{database_fd};
+    Closer database_closer{database_fd};
 
     for (const auto& [page_number, bytes] : originals) {
         const auto offset = static_cast<file_offset>(page_number * page_size);
@@ -292,8 +294,7 @@ void WriteJournal::recover(const std::filesystem::path& database) {
     if (!flush_file(database_fd)) {
         journal_error(database, "Cannot flush recovered database pages");
     }
-    close_file(database_closer.fd);
-    database_closer.fd = -1;
+    database_closer.close();
 
     std::error_code ignored;
     std::filesystem::remove(path, ignored);

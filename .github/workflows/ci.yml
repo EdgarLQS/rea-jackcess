@@ -210,7 +210,7 @@ jobs:
       - name: Install
         run: cmake --install build --config Release --prefix build/package-prefix
       - name: Verify single shared library and downstream consumer
-        run: python3 .github/scripts/check_shared.py build/package-prefix
+        run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} .github/scripts/check_shared.py build/package-prefix
       - uses: actions/upload-artifact@v6
         with:
           name: rea-jackcess-${{ matrix.platform }}
