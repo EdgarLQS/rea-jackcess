@@ -4,6 +4,7 @@
 
 ## 使用数据库
 
+- **运行完整示例**。用[独立 CMake 工程](../examples/README.md)创建数据库、编辑副本并导出 CSV。
 - **首次读取**。按[快速开始](../README.md#快速开始)构建，在[命令行指南](cli.md)中查看样本结构、导出 JSON 或 CSV。
 - **集成到应用**。按 [C++ 示例](cpp.md)安装 CMake 包、链接核心库并统计用户表行数。完整声明见[公开头文件](../include/rea_jackcess/)。
 - **准备写入**。先查[格式支持与写入限制](compatibility.md)，再按[能力矩阵](../plan/Jackcess-C++重写/03-Jackcess-5.2.0能力矩阵.md)核对具体操作。读取差异另见[已知差异](../plan/Jackcess-C++重写/16-可读特性与已知差异.md)。

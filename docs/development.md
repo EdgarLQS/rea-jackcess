@@ -31,3 +31,26 @@ Windows 仅用于本机开发验证，不在发布平台范围内。MSYS2 UCRT64
 | `plan/Jackcess-C++重写/` | 计划、能力矩阵、路线图、已知差异与发布记录 |
 
 修改前查阅[源码架构](../src/ARCHITECTURE.md)、[贡献指南](../CONTRIBUTING.md)和[协作指南](../AGENTS.md)。
+
+## 使用预设
+
+CMake 3.21 及以上版本可在仓库根目录运行以下命令。每个预设使用独立的 `build/<预设名>` 目录。CMake 3.16 至 3.20 仍可使用[默认构建命令](../README.md#快速开始)。
+
+```sh
+cmake --preset dev
+cmake --build --preset dev
+ctest --preset dev
+ctest --preset dev -L '^index$'
+```
+
+| 预设 | 用途 |
+|---|---|
+| `dev` | Debug 日常开发 |
+| `release` | Release 优化构建 |
+| `asan` | 使用支持 AddressSanitizer 和 UBSan 的编译器排查内存与未定义行为 |
+| `core-only` | 关闭 CLI、PGeo 和测试，仅构建核心库，无测试预设 |
+| `full` | RelWithDebInfo，显式启用 CLI、PGeo 和测试，语料仍需单独准备 |
+
+用 `ctest --preset dev --print-labels` 查看标签。按功能选择 `read`、`write`、`index`、`cli`、`pgeo`，按格式选择 `jet3`、`jet4`、`ace`。同一个用例可有多个标签。标签用于筛选，发版前仍应跑完整测试并核对跳过项。
+
+测试按领域在 [tests/suites](../tests/suites/) 注册，公共断言在 [tests/support](../tests/support/)。增加用例时保持测试名稳定，并检查[标签规则](../tests/CMakeLists.txt)。验证安装包时可运行[下游示例](../examples/README.md)。
