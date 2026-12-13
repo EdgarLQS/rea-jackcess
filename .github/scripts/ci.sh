@@ -44,7 +44,11 @@ if [ "${SKIP_APT:-0}" != "1" ]; then
 fi
 
 mkdir -p "$JAR_CACHE"
-base="https://repo1.maven.org/maven2"
+mirrors=(
+    https://repo.maven.apache.org/maven2
+    https://maven-central.storage-download.googleapis.com/maven2
+    https://repo1.maven.org/maven2
+)
 
 if command -v sha256sum >/dev/null 2>&1; then
     hash_matches() { echo "$1  $2" | sha256sum -c - >/dev/null 2>&1; }
@@ -56,37 +60,36 @@ fi
 # failing the job. A cached copy that already matches its pinned hash is reused without a request;
 # a copy that fails the hash is discarded and re-fetched.
 fetch() {
-    local url="$1" output="$2" expected_sha="$3" attempt=1 delay=5
-    if [ -s "$output" ] && [ -n "$expected_sha" ] && hash_matches "$expected_sha" "$output"; then
+    local path="$1" output="$2" expected_sha="$3" mirror url delay
+    if [ -s "$output" ] && hash_matches "$expected_sha" "$output"; then
         return 0
     fi
-    while [ "$attempt" -le 6 ]; do
-        if curl -fsSL --retry 3 --retry-delay 5 --retry-all-errors -o "$output.part" "$url"; then
-            if [ -z "$expected_sha" ] || hash_matches "$expected_sha" "$output.part"; then
-                mv "$output.part" "$output"
-                return 0
-            fi
-            echo "Downloaded $url failed its pinned hash; retrying" >&2
-        else
-            echo "Download attempt $attempt failed for $url; retrying in ${delay}s" >&2
-        fi
-        rm -f "$output.part"
+    for delay in 0 5 15; do
         sleep "$delay"
-        attempt=$((attempt + 1))
-        delay=$((delay * 2))
+        for mirror in "${mirrors[@]}"; do
+            url="$mirror/$path"
+            if curl -fsSL --connect-timeout 10 --max-time 60 -o "$output.part" "$url"; then
+                if hash_matches "$expected_sha" "$output.part"; then
+                    mv "$output.part" "$output"
+                    return 0
+                fi
+                echo "Rejected $url: pinned SHA-256 mismatch" >&2
+            fi
+            rm -f "$output.part"
+        done
     done
-    echo "Failed to obtain $url after $((attempt - 1)) attempts" >&2
+    echo "Failed to obtain verified $path from Maven Central mirrors" >&2
     return 1
 }
 
-fetch "$base/io/github/spannm/jackcess/$JACKCESS_VERSION/jackcess-$JACKCESS_VERSION.jar" \
+fetch "io/github/spannm/jackcess/$JACKCESS_VERSION/jackcess-$JACKCESS_VERSION.jar" \
     "$JAR_CACHE/jackcess-$JACKCESS_VERSION.jar" "$JACKCESS_SHA256"
-fetch "$base/org/apache/commons/commons-lang3/3.14.0/commons-lang3-3.14.0.jar" \
+fetch "org/apache/commons/commons-lang3/3.14.0/commons-lang3-3.14.0.jar" \
     "$JAR_CACHE/commons-lang3-3.14.0.jar" "$LANG3_SHA256"
-fetch "$base/commons-logging/commons-logging/1.2/commons-logging-1.2.jar" \
+fetch "commons-logging/commons-logging/1.2/commons-logging-1.2.jar" \
     "$JAR_CACHE/commons-logging-1.2.jar" "$COMMONS_LOGGING_SHA256"
 
-jars="$JAR_CACHE/*"
+jars="$JAR_CACHE/jackcess-$JACKCESS_VERSION.jar:$JAR_CACHE/commons-lang3-3.14.0.jar:$JAR_CACHE/commons-logging-1.2.jar"
 classes="$JAR_CACHE/classes"
 mkdir -p "$classes" "$FIXTURE_DIR"
 javac -cp "$jars" -d "$classes" \
