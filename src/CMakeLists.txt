@@ -1,8 +1,11 @@
-add_library(rea_jackcess STATIC)
+add_library(rea_jackcess SHARED)
 add_library(rea_jackcess::core ALIAS rea_jackcess)
-target_link_libraries(rea_jackcess PUBLIC ZLIB::ZLIB)
+target_link_libraries(rea_jackcess PRIVATE ZLIB::ZLIB)
 target_compile_features(rea_jackcess PUBLIC cxx_std_17)
 set_target_properties(rea_jackcess PROPERTIES
+    WINDOWS_EXPORT_ALL_SYMBOLS ON
+    RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}"
+    LIBRARY_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}"
     ARCHIVE_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}"
     CXX_EXTENSIONS OFF
     EXPORT_NAME core
@@ -19,7 +22,7 @@ function(rea_jackcess_add_package package)
     set(target "rea_jackcess_${package}_objects")
     add_library(${target} OBJECT ${ARGN})
     target_compile_features(${target} PRIVATE cxx_std_17)
-    set_target_properties(${target} PROPERTIES CXX_EXTENSIONS OFF)
+    set_target_properties(${target} PROPERTIES CXX_EXTENSIONS OFF POSITION_INDEPENDENT_CODE ON)
     target_include_directories(${target} PRIVATE
         "${PROJECT_SOURCE_DIR}/include"
         "${CMAKE_CURRENT_SOURCE_DIR}"

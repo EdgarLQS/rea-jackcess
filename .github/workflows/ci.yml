@@ -71,6 +71,13 @@ jobs:
         run: bash .github/scripts/ci.sh
       - name: Install and consume the CMake package
         run: bash tools/validation/check_install_package.sh build
+      - name: Verify single shared library
+        run: python3 .github/scripts/check_shared.py build/package-prefix
+      - uses: actions/upload-artifact@v6
+        with:
+          name: rea-jackcess-linux-x86_64
+          path: build/package-prefix/
+          if-no-files-found: error
       - name: Print the test log on failure
         if: failure()
         run: |
@@ -101,6 +108,13 @@ jobs:
         run: bash .github/scripts/ci.sh
       - name: Install and consume the CMake package
         run: bash tools/validation/check_install_package.sh build
+      - name: Verify single shared library
+        run: python3 .github/scripts/check_shared.py build/package-prefix
+      - uses: actions/upload-artifact@v6
+        with:
+          name: rea-jackcess-linux-arm64
+          path: build/package-prefix/
+          if-no-files-found: error
       - name: Print the test log on failure
         if: failure()
         run: |
@@ -150,3 +164,43 @@ jobs:
           name: ctest-log-sanitizers
           path: build/Testing/Temporary/LastTest.log
           if-no-files-found: ignore
+
+  desktop:
+    name: ${{ matrix.platform }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-x86_64
+            runner: windows-2025
+          - platform: macos-arm64
+            runner: macos-15
+          - platform: macos-x86_64
+            runner: macos-15-intel
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - name: Configure Windows with static zlib and dynamic MSVC runtime
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          vcpkg install zlib:x64-windows-static-md
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake -S . -B build -A x64 "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x64-windows-static-md
+      - name: Configure macOS
+        if: runner.os == 'macOS'
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build build --config Release --parallel 3
+      - name: Test
+        run: ctest --test-dir build -C Release --output-on-failure
+      - name: Install
+        run: cmake --install build --config Release --prefix build/package-prefix
+      - name: Verify single shared library and downstream consumer
+        run: python3 .github/scripts/check_shared.py build/package-prefix
+      - uses: actions/upload-artifact@v6
+        with:
+          name: rea-jackcess-${{ matrix.platform }}
+          path: build/package-prefix/
+          if-no-files-found: error

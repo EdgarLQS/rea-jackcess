@@ -6,13 +6,7 @@ install(TARGETS rea_jackcess
     INCLUDES DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}"
 )
 if(REA_JACKCESS_BUILD_PGEO)
-    install(TARGETS rea_jackcess_pgeo
-        EXPORT rea_jackcessTargets
-        ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}"
-        LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}"
-        RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
-        INCLUDES DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}"
-    )
+    install(TARGETS rea_jackcess_pgeo EXPORT rea_jackcessTargets)
 endif()
 if(REA_JACKCESS_BUILD_CLI)
     install(TARGETS rea_jackcess_cli RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")

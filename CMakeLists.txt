@@ -15,6 +15,11 @@ option(REA_JACKCESS_BUILD_PGEO "Build the PGeo adapter library" ON)
 option(REA_JACKCESS_BUILD_FUZZERS "Build the libFuzzer targets (requires Clang)" OFF)
 option(REA_JACKCESS_INSTALL "Install libraries, headers, CMake package files and the CLI" ON)
 
+if(MSVC)
+    add_compile_options(/utf-8 /bigobj /Zc:__cplusplus)
+    add_compile_definitions(NOMINMAX)
+endif()
+
 find_package(ZLIB REQUIRED)
 
 add_subdirectory(src)
@@ -28,10 +33,19 @@ if(REA_JACKCESS_BUILD_CLI)
     set_target_properties(rea_jackcess_cli PROPERTIES OUTPUT_NAME rea-jackcess CXX_EXTENSIONS OFF)
     target_include_directories(rea_jackcess_cli PRIVATE "${PROJECT_SOURCE_DIR}/src")
     target_link_libraries(rea_jackcess_cli PRIVATE rea_jackcess::core)
+    if(APPLE)
+        set_property(TARGET rea_jackcess_cli PROPERTY INSTALL_RPATH "@loader_path/../${CMAKE_INSTALL_LIBDIR}")
+    elseif(UNIX)
+        set_property(TARGET rea_jackcess_cli PROPERTY INSTALL_RPATH "$ORIGIN/../${CMAKE_INSTALL_LIBDIR}")
+    endif()
 endif()
 
 include(CTest)
 if(BUILD_TESTING)
+    if(WIN32)
+        # The loader searches the executable directory first, including under CTest.
+        set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}")
+    endif()
     add_subdirectory(tests)
 endif()
 
